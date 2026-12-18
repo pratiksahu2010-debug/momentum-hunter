@@ -711,3 +711,6 @@ def run_web_mode():
     logger.info("Starting development WSGI server on 0.0.0.0:%s", port)
     app.run(host="0.0.0.0", port=port, threaded=True, use_reloader=False)
 
+
+if __name__ == "__main__":
+    main()
