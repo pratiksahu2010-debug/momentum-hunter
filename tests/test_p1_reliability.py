@@ -68,3 +68,39 @@ def test_max_holding_exit_applies_adverse_slippage():
     trade = engine._simulate_trade(signal, 100.0, 600, [bar])
     assert trade.exit_reason == "max_holding"
     assert trade.exit_price < 100.0
+
+
+
+def test_feedback_get_is_preview_safe_and_post_records_vote(monkeypatch):
+    import bot_momentum
+
+    saved = []
+    class Signed:
+        @staticmethod
+        def _verify_signature(payload, signature):
+            return payload == {"sid": "BTCUSD_A1_LONG_1800", "v": "good_entry", "ts": 1900000000} and signature == "valid"
+
+    monkeypatch.setattr(bot_momentum, "telegram", Signed())
+    monkeypatch.setattr(
+        bot_momentum, "state_store",
+        SimpleNamespace(save_feedback=lambda sid, vote: saved.append((sid, vote)))
+    )
+    monkeypatch.setattr("time.time", lambda: 1900000001)
+    client = bot_momentum.create_app().test_client()
+    params = {"sid": "BTCUSD_A1_LONG_1800", "v": "good_entry", "ts": "1900000000", "sig": "valid"}
+
+    preview = client.get("/fb", query_string=params)
+    assert preview.status_code == 200
+    assert b"Confirm feedback" in preview.data
+    assert saved == []
+
+    submitted = client.post("/fb", data=params)
+    assert submitted.status_code == 200
+    assert saved == [("BTCUSD_A1_LONG_1800", "good_entry")]
+
+
+def test_feedback_rejects_invalid_url_path(monkeypatch):
+    monkeypatch.setenv("FEEDBACK_BASE_URL", "https://example.com/not-feedback")
+    client = TelegramAlerts(_config())
+    with pytest.raises(ValueError, match="/fb"):
+        client._feedback_url()
