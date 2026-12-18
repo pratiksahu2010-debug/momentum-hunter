@@ -624,25 +624,45 @@ def create_app():
             return jsonify({"status": "busy", "message": "A scan is already running"}), 409
         return jsonify({"status": "cycle complete"}), 200
 
-    @app.route("/fb", methods=["GET"])
+    @app.route("/fb", methods=["GET", "POST"])
     def feedback():
-        """Validate and persist a signed Telegram feedback vote."""
+        """GET is preview-safe; only explicit POST records a signed vote."""
         import time
-        sid = request.args.get("sid", "")
-        vote = request.args.get("v", "")
-        raw_ts = request.args.get("ts", "")
-        signature = request.args.get("sig", "")
+        values = request.args if request.method == "GET" else request.form
+        sid = values.get("sid", "")
+        vote = values.get("v", "")
+        raw_ts = values.get("ts", "")
+        signature = values.get("sig", "")
         allowed = {"good_entry", "too_early", "too_late", "bad_signal"}
         try:
             timestamp = int(raw_ts)
         except (TypeError, ValueError):
             return "Invalid feedback link", 400
-        if vote not in allowed or abs(int(time.time()) - timestamp) > 7 * 24 * 3600:
+        if not sid or vote not in allowed or abs(int(time.time()) - timestamp) > 7 * 24 * 3600:
             return "Invalid or expired feedback link", 400
         payload = {"sid": sid, "v": vote, "ts": timestamp}
         if not telegram or not telegram._verify_signature(payload, signature):
             return "Invalid feedback signature", 400
+        if request.method == "GET":
+            from flask import render_template_string
+            page = render_template_string(
+                """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+                <title>Confirm feedback</title></head><body style="font-family:system-ui;max-width:420px;margin:48px auto;padding:20px;text-align:center">
+                <h3>Confirm signal feedback</h3><p>Record <b>{{ vote_label }}</b> for <code>{{ sid }}</code>?</p>
+                <form method="post" action="/fb">
+                <input type="hidden" name="sid" value="{{ sid }}"><input type="hidden" name="v" value="{{ vote }}">
+                <input type="hidden" name="ts" value="{{ timestamp }}"><input type="hidden" name="sig" value="{{ signature }}">
+                <button type="submit">Confirm feedback</button></form></body></html>""",
+                sid=sid, vote=vote, vote_label=vote.replace("_", " "),
+                timestamp=timestamp, signature=signature,
+            )
+            response = app.make_response(page)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+            return response, 200
         try:
+            if not state_store:
+                return "Feedback storage unavailable", 503
             state_store.save_feedback(sid, vote)
             return "<h3>Feedback saved</h3>", 200
         except Exception:
