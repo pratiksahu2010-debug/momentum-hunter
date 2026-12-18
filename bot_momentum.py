@@ -689,17 +689,25 @@ def create_app():
 
 
 def _background_worker_loop():
-    """Initialize and run the Telegram scanner independently of HTTP requests."""
+    """Initialize and run scans on a fixed start-to-start interval."""
     import time
     while not _WORKER_STOP.is_set():
+        cycle_started = time.monotonic()
         try:
             if config is None or state_store is None or engines is None:
                 _WORKER_HEALTH.update({"state": "initializing", "last_error": None})
                 initialize()
                 logger.info("Gunicorn-managed Telegram signal worker initialized")
+            interval = config.EVAL_INTERVAL if config else 300
+            logger.info(
+                "Scanner schedule configured: interval_seconds=%d max_symbols=%d",
+                interval, config.MAX_SYMBOLS if config else 0,
+            )
             run_cycle()
-            interval = config.EVAL_INTERVAL if config else 30
-            _WORKER_STOP.wait(interval)
+            # Keep cycle starts five minutes apart; don't add the scan duration
+            # on top of the configured interval.
+            remaining = max(0.0, interval - (time.monotonic() - cycle_started))
+            _WORKER_STOP.wait(remaining)
         except Exception as exc:
             _WORKER_HEALTH.update({"state": "error", "last_error": str(exc)})
             logger.exception("Signal worker failed; retrying in 30 seconds")
