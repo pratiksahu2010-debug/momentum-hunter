@@ -58,9 +58,95 @@ _WORKER_START_LOCK = threading.Lock()
 _WORKER_STOP = threading.Event()
 _WORKER_THREAD = None
 
-# Cached hybrid universe: 60 stable core markets + 40 rotating active markets.
+# Hybrid universe: retain 60 liquid core markets and rotate 20 momentum leaders.
 _UNIVERSE_CACHE = {"refreshed_at": 0, "core": [], "dynamic": [], "catalog_count": 0}
-_UNIVERSE_REFRESH_SECONDS = 1800
+_UNIVERSE_REFRESH_SECONDS = 300
+
+
+def _momentum_fraction(ticker, product):
+    """Return a positive 24h movement fraction from public ticker fields."""
+    sources = (ticker or {}, product or {})
+    for source in sources:
+        for field in ("price_change_24h", "change_24h", "percentage_change_24h",
+                      "price_change_percent", "change_percent"):
+            try:
+                value = abs(float(source.get(field)))
+                if value > 0:
+                    return value / 100.0 if value > 1.0 else value
+            except (TypeError, ValueError):
+                pass
+        try:
+            open_price = float(source.get("open") or 0)
+            close_price = float(source.get("close") or 0)
+            if open_price > 0 and close_price > 0:
+                return abs(close_price - open_price) / open_price
+        except (TypeError, ValueError):
+            pass
+        try:
+            open_price = float(source.get("open") or 0)
+            high = float(source.get("high") or 0)
+            low = float(source.get("low") or 0)
+            if open_price > 0 and high >= low > 0:
+                return (high - low) / open_price
+        except (TypeError, ValueError):
+            pass
+    return 0.0
+
+
+def _rank_dynamic_symbols(products, ticker_by_symbol, excluded_symbols,
+                          activity_score, limit):
+    """Rank non-core live perpetuals by 24h momentum and USD liquidity."""
+    if limit <= 0:
+        return []
+    rows = []
+    excluded = set(excluded_symbols)
+    seen = set()
+    for product in products:
+        symbol = str(product.get("symbol", "")).strip().upper()
+        if not symbol or symbol in excluded or symbol in seen:
+            continue
+        seen.add(symbol)
+        ticker = ticker_by_symbol.get(symbol, {})
+        try:
+            liquidity = float(activity_score(product))
+        except (TypeError, ValueError):
+            liquidity = 0.0
+        momentum = _momentum_fraction(ticker, product)
+        if not math.isfinite(liquidity) or liquidity <= 0:
+            continue
+        if not math.isfinite(momentum) or momentum < 0:
+            continue
+        rows.append((symbol, momentum, liquidity))
+
+    if not rows:
+        return []
+
+    # Percentile ranks avoid mixing incomparable raw units (price return vs USD
+    # turnover). Momentum receives 65% of the score, liquidity 35%.
+    momentum_order = {
+        row[0]: rank for rank, row in enumerate(
+            sorted(rows, key=lambda item: (item[1], item[2], item[0]))
+        )
+    }
+    liquidity_order = {
+        row[0]: rank for rank, row in enumerate(
+            sorted(rows, key=lambda item: (item[2], item[1], item[0]))
+        )
+    }
+    denominator = max(1, len(rows) - 1)
+
+    def combined(row):
+        symbol = row[0]
+        momentum_rank = momentum_order[symbol] / denominator
+        liquidity_rank = liquidity_order[symbol] / denominator
+        return 0.65 * momentum_rank + 0.35 * liquidity_rank
+
+    ranked = sorted(
+        rows,
+        key=lambda row: (combined(row), row[1], row[2], row[0]),
+        reverse=True,
+    )
+    return [row[0] for row in ranked[:limit]]
 
 
 def handle_sigterm(signum, frame):
@@ -150,7 +236,7 @@ def _run_cycle_once():
             candidate_target = len(_UNIVERSE_CACHE["core"]) + len(_UNIVERSE_CACHE["dynamic"])
             symbols = (_UNIVERSE_CACHE["core"] + _UNIVERSE_CACHE["dynamic"])[:candidate_target]
             logger.info(
-                "Using cached activity-ranked candidate pool: core=%d reserve=%d candidates=%d target_active=%d",
+                "Using cached hybrid universe: core=%d dynamic=%d candidates=%d target_active=%d",
                 len(_UNIVERSE_CACHE["core"]), len(_UNIVERSE_CACHE["dynamic"]), len(symbols), config.MAX_SYMBOLS,
             )
         else:
@@ -216,41 +302,51 @@ def _run_cycle_once():
                     if str(product.get("symbol", "")).strip()
                 ]
 
-                # Core now means the 60 most active live perpetuals, not the
-                # configured list in static order. Configured symbols break ties.
+                # Preserve the existing core between refreshes. On first boot,
+                # seed it from the most liquid live perpetuals; only replace
+                # contracts that have left the live catalogue.
                 core_target = min(60, config.MAX_SYMBOLS)
-                core = ranked_symbols[:core_target]
+                dynamic_target = min(
+                    int(getattr(config, "DYNAMIC_SYMBOLS", 20)),
+                    max(0, config.MAX_SYMBOLS - core_target),
+                )
+                retained_core = [
+                    symbol for symbol in _UNIVERSE_CACHE["core"]
+                    if symbol in live_by_symbol
+                ][:core_target]
+                core = list(retained_core)
+                core_set = set(core)
+                for symbol in ranked_symbols:
+                    if len(core) >= core_target:
+                        break
+                    if symbol not in core_set:
+                        core.append(symbol)
+                        core_set.add(symbol)
 
-                # Keep an activity-ranked reserve pool so inactive/flat markets
-                # can be replaced by the next live candidates after candle checks.
-                # Keep the complete live catalogue as a reserve. The actual
-                # 100-symbol scan is selected after checking each latest 5m candle.
-                candidate_target = len(ranked_symbols)
-                dynamic_capacity = max(0, candidate_target - len(core))
-                remaining = ranked_symbols[len(core):]
-                dynamic = remaining[:dynamic_capacity] if dynamic_capacity else []
-
+                dynamic = _rank_dynamic_symbols(
+                    live_products, ticker_by_symbol, core_set,
+                    activity_score, dynamic_target,
+                )
+                candidate_target = len(core) + len(dynamic)
                 _UNIVERSE_CACHE.update({
                     "refreshed_at": now,
                     "core": core,
                     "dynamic": dynamic,
                     "catalog_count": len(live_by_symbol),
                 })
-                symbols = (core + dynamic)[:candidate_target]
+                symbols = core + dynamic
                 ticker_coverage = sum(
                     1 for product in live_products
                     if activity_score(product) > 0
                 )
                 logger.info(
-                    "Hybrid Delta universe refreshed: core=%d rotating=%d selected=%d "
-                    "target=%d catalog_live=%d configured_live=%d ticker_turnover_coverage=%d "
-                    "top_activity=%s unavailable=%s",
+                    "Hybrid Delta universe refreshed: core=%d dynamic_momentum=%d "
+                    "selected=%d target=%d catalog_live=%d configured_live=%d "
+                    "ticker_turnover_coverage=%d top_core=%s top_dynamic=%s unavailable=%s",
                     len(core), len(dynamic), len(symbols), config.MAX_SYMBOLS,
                     len(live_by_symbol), len(configured_live), ticker_coverage,
-                    ",".join(
-                        f"{str(product.get('symbol','')).strip().upper()}:{activity_score(product):.0f}"
-                        for product in ranked[:10]
-                    ),
+                    ",".join(core[:8]),
+                    ",".join(dynamic[:8]),
                     ",".join(unavailable) or "none",
                 )
             elif _UNIVERSE_CACHE["core"]:
