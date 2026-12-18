@@ -68,6 +68,14 @@ def _momentum_fraction(ticker, product):
     """Return a positive 24h movement fraction from public ticker fields."""
     sources = (ticker or {}, product or {})
     for source in sources:
+        # Delta ticker API exposes rolling 24h percentage as
+        # ltp_change_24h (e.g. 0.7061 means 0.7061%, not 70.61%).
+        try:
+            value = abs(float(source.get("ltp_change_24h")))
+            if math.isfinite(value):
+                return value / 100.0
+        except (TypeError, ValueError):
+            pass
         for field in ("price_change_24h", "change_24h", "percentage_change_24h",
                       "price_change_percent", "change_percent"):
             try:
