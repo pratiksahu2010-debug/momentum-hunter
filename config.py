@@ -1,4 +1,5 @@
 """Independent runtime configuration for Delta Momentum Hunter."""
+import math
 import os
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -75,10 +76,23 @@ class Config:
         "FEEDBACK_BASE_URL", "https://momentum-hunter-4rtr.onrender.com/fb"
     ).strip().rstrip("/")
     MAX_HOLDING_CANDLES: int = max(1, int(os.getenv("MAX_HOLDING_CANDLES", "288")))
+    RISK_LOOKBACK_CANDLES: int = int(os.getenv("RISK_LOOKBACK_CANDLES", "10"))
+    RISK_MIN_HISTORY_CANDLES: int = int(os.getenv("RISK_MIN_HISTORY_CANDLES", "5"))
+    RISK_STOP_BUFFER_ATR: float = float(os.getenv("RISK_STOP_BUFFER_ATR", "0.2"))
+    # Zero disables an ATR-based stop-width cap; the structural swing remains authoritative.
+    RISK_MAX_STOP_ATR: float = float(os.getenv("RISK_MAX_STOP_ATR", "0"))
     EVAL_INTERVAL: int = max(5, int(os.getenv("EVAL_INTERVAL", "300")))
     APP_VERSION: str = os.getenv("APP_VERSION", "1.0.1")
 
     def __post_init__(self):
+        if not 3 <= self.RISK_LOOKBACK_CANDLES <= 100:
+            raise ValueError("RISK_LOOKBACK_CANDLES must be between 3 and 100")
+        if not 3 <= self.RISK_MIN_HISTORY_CANDLES <= self.RISK_LOOKBACK_CANDLES:
+            raise ValueError("RISK_MIN_HISTORY_CANDLES must be between 3 and RISK_LOOKBACK_CANDLES")
+        if not math.isfinite(self.RISK_STOP_BUFFER_ATR) or not 0 <= self.RISK_STOP_BUFFER_ATR <= 2:
+            raise ValueError("RISK_STOP_BUFFER_ATR must be finite and between 0 and 2")
+        if not math.isfinite(self.RISK_MAX_STOP_ATR) or self.RISK_MAX_STOP_ATR < 0:
+            raise ValueError("RISK_MAX_STOP_ATR must be finite and non-negative (0 disables the cap)")
         if self.PRIMARY_TIMEFRAME != "5m":
             raise ValueError("This bot supports completed 5-minute candles only; set PRIMARY_TIMEFRAME=5m")
         parsed_feedback_url = urlsplit(self.FEEDBACK_BASE_URL)
