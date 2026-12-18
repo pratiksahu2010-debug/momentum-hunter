@@ -2,9 +2,9 @@
 from bot_momentum import create_app
 
 
-def test_ping_returns_empty_204():
+def test_ping_returns_empty_200():
     response = create_app().test_client().get("/ping")
-    assert response.status_code == 204
+    assert response.status_code == 200
     assert response.data == b""
 
 
