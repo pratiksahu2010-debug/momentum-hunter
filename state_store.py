@@ -34,6 +34,7 @@ class StateStore:
             fd, self.sqlite_path = tempfile.mkstemp(prefix="delta_state_", suffix=".sqlite")
             os.close(fd)
         self.neon_url = config.NEON_DB_URL
+        self.neon_initialized = False
 
         # Initialize SQLite for local/ephemeral state
         self._init_sqlite()
@@ -105,7 +106,10 @@ class StateStore:
             logger.error("Failed to initialize SQLite: %s", e)
 
     def _init_neon(self):
-        """Initialize Neon Postgres schema."""
+        """Initialize Neon Postgres schema; record failure for readiness checks."""
+        if not self.neon_url:
+            logger.error("Neon Postgres is not configured; durable persistence is unavailable")
+            return
         try:
             conn = psycopg2.connect(self.neon_url)
             cursor = conn.cursor()
@@ -150,8 +154,37 @@ class StateStore:
             """)
             conn.commit()
             conn.close()
+            self.neon_initialized = True
+            logger.info("Neon Postgres schema initialized successfully")
         except Exception as e:
-            logger.error("Failed to initialize Neon Postgres: %s", e)
+            self.neon_initialized = False
+            logger.exception("Failed to initialize Neon Postgres: %s", e)
+
+    def health_check(self) -> Dict[str, Any]:
+        """Verify Neon connectivity and required persistence tables on demand."""
+        if not self.neon_url:
+            return {"status": "unconfigured", "ok": False}
+        try:
+            with closing(psycopg2.connect(self.neon_url, connect_timeout=5)) as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT to_regclass('public.signals'),
+                               to_regclass('public.notification_events')
+                    """)
+                    signals_table, notifications_table = cursor.fetchone()
+            if not signals_table or not notifications_table:
+                return {
+                    "status": "schema_incomplete", "ok": False,
+                    "signals_table": bool(signals_table),
+                    "notification_events_table": bool(notifications_table),
+                }
+            self.neon_initialized = True
+            return {"status": "connected", "ok": True,
+                    "signals_table": True, "notification_events_table": True}
+        except Exception as exc:
+            self.neon_initialized = False
+            logger.warning("Neon health check failed: %s", exc)
+            return {"status": "unavailable", "ok": False}
 
     # --- Deduplication ---
 

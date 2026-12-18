@@ -591,17 +591,22 @@ def create_app():
         import time
         last_cycle = _WORKER_HEALTH.get("last_cycle_at")
         age = int(time.time() - last_cycle) if last_cycle else None
-        healthy = (
+        database = state_store.health_check() if state_store else {
+            "status": "initializing", "ok": False
+        }
+        worker_healthy = (
             _WORKER_HEALTH.get("state") == "running"
             and age is not None
             and age <= max(900, config.EVAL_INTERVAL * 3 if config else 900)
         )
+        healthy = worker_healthy and database.get("ok", False)
         return jsonify({
             "service": "Delta Momentum Hunter",
             "status": "ready" if healthy else "degraded",
             "worker": _WORKER_HEALTH.get("state"),
             "last_cycle_age_seconds": age,
             "last_error": _WORKER_HEALTH.get("last_error"),
+            "database": database,
             "engine_names": [
                 type(engine).__name__.replace("Engine", "")
                 for engine in engines.engines
