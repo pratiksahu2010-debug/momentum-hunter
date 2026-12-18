@@ -139,7 +139,7 @@ class Orchestrator:
 
     @staticmethod
     def _risk_levels(ctx: Dict[str, Any], direction: str) -> Dict[str, Any]:
-        """Build structural SL and 1R/2R targets from completed 5m candles."""
+        """Build one structural SL and one 2R target from completed 5m candles."""
         history = list(ctx.get("history") or [])
         # Exclude the signal candle; use only the prior 5-10 completed candles.
         prior = [bar for bar in history if int(bar.timestamp) < int(ctx["candle"].timestamp)][-10:]
@@ -173,7 +173,7 @@ class Orchestrator:
                 if risk_distance > 1.5 * atr:
                     return {"valid": False, "reason": "structural_stop_wider_than_1.5_atr"}
                 stop = entry - risk_distance
-                tp1, tp2 = entry + risk_distance, entry + 2.0 * risk_distance
+                target = entry + 2.0 * risk_distance
             else:
                 swing = pivots[-1] if pivots else max(float(bar.high) for bar in prior[-5:])
                 structural_stop = swing + buffer
@@ -184,10 +184,10 @@ class Orchestrator:
                 if risk_distance > 1.5 * atr:
                     return {"valid": False, "reason": "structural_stop_wider_than_1.5_atr"}
                 stop = entry + risk_distance
-                tp1, tp2 = entry - risk_distance, entry - 2.0 * risk_distance
+                target = entry - 2.0 * risk_distance
             return {
                 "valid": True, "entry_price": entry, "risk_sl": stop,
-                "risk_tp1": tp1, "risk_tp2": tp2,
+                "risk_tp": target, "risk_reward_ratio": 2.0,
                 "risk_distance": risk_distance, "risk_atr_multiple": risk_distance / atr,
                 "risk_swing_reference": swing, "risk_buffer": buffer,
                 "risk_lookback_candles": len(prior),
@@ -347,8 +347,8 @@ class Orchestrator:
             f"Engines: {', '.join(aggregated.engine_attribution)}",
             f"Time (UTC): {when}",
             f"Entry: {signal.indicators_ctx.get('entry_price', 0):.8g} | SL: {signal.indicators_ctx.get('risk_sl', 0):.8g}",
-            f"TP1 (50%): {signal.indicators_ctx.get('risk_tp1', 0):.8g} | TP2 (remaining 50%): {signal.indicators_ctx.get('risk_tp2', 0):.8g}",
-            "After TP1: move remaining SL to breakeven (fees/slippage excluded from simulated levels).",
+            f"TP (2R): {signal.indicators_ctx.get('risk_tp', 0):.8g}",
+            f"Risk/Reward: 1:{signal.indicators_ctx.get('risk_reward_ratio', 2.0):g}",
             "",
             f"🔗 [Open TradingView Chart]({tv_link})",
             f"\nDetails: {signal.details}",

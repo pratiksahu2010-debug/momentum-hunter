@@ -58,17 +58,17 @@ def test_a8_reads_daily_baseline_from_daily_candles_argument():
     assert len(ranges) == 20
     assert all((value == 20 for value in ranges))
 
-def test_backtest_uses_next_open_and_counts_partial_exit_conservatively():
+def test_backtest_uses_next_open_and_single_2r_exit():
     cfg = Config()
     suite = EngineSuite(cfg)
     indicator_suite = IndicatorSuite(cfg)
     backtester = BacktestEngine(BacktestConfig(), None, suite, indicator_suite)
-    signal = type('Signal', (), {'symbol': 'BTCUSD', 'engine_name': 'A1', 'direction': 'LONG', 'indicators_ctx': {'entry_price': 100.0, 'entry_atr': 1.0, 'risk_sl': 98.0, 'risk_tp1': 102.0, 'risk_tp2': 104.0}})()
+    signal = type('Signal', (), {'symbol': 'BTCUSD', 'engine_name': 'A1', 'direction': 'LONG', 'indicators_ctx': {'entry_price': 100.0, 'entry_atr': 1.0, 'risk_sl': 98.0, 'risk_tp': 104.0, 'risk_reward_ratio': 2.0}})()
     future = [candle(600, 100, 102.5, 99.5, 102.0), candle(900, 102, 105.0, 101.0, 104.0)]
     trade = backtester._simulate_trade(signal, 100.0, 600, future, [])
     assert trade is not None
     assert trade.entry_price > 100.0
-    assert trade.exit_reason in ('tp2', 'backtest_end_after_tp1', 'sl_after_tp1')
+    assert trade.exit_reason == 'tp_2r'
     assert trade.fees_paid > 0
     assert trade.pnl_after_fees < trade.pnl_pct
 
@@ -81,7 +81,7 @@ def test_backtest_stop_first_when_stop_and_target_hit_same_bar():
     both_hit = candle(600, 100, 103, 97, 101)
     trade = backtester._simulate_trade(signal, 100.0, 600, [both_hit], [])
     assert trade is not None
-    assert trade.exit_reason == 'sl_stop_first'
+    assert trade.exit_reason == 'sl'
     assert trade.pnl_after_fees < 0
 
 def test_backtest_metrics_compound_equity_and_split_direction():

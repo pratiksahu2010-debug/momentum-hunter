@@ -25,7 +25,6 @@ logger = logging.getLogger("bot_a.backtest")
 class BacktestConfig:
     fee_rate: float = 0.0004
     slippage_bps: float = 2.0
-    time_stop_candles: int = 8
     min_warmup_candles: int = 100
     max_holding_candles: int = 288
     engine_names: Optional[List[str]] = None
@@ -213,7 +212,6 @@ class BacktestEngine:
             trade = self._simulate_trade(
                 signal, entry_candle.open, entry_candle.timestamp,
                 candles[i + 1:min(len(candles), i + 1 + self.config.max_holding_candles)],
-                history,
             )
             if trade is not None:
                 trades.append(trade)
@@ -232,135 +230,60 @@ class BacktestEngine:
             return True
 
     def _simulate_trade(self, signal: Any, entry_price: float, entry_time: int,
-                        future_candles: List[Candle], prior_candles: List[Candle]) -> Optional[Trade]:
-        """Simulate weighted partial exits using the orchestrator's structural risk plan."""
+                        future_candles: List[Candle], prior_candles: Optional[List[Candle]] = None) -> Optional[Trade]:
+        """Simulate one full-position SL or 2R TP; ambiguous candles resolve stop-first."""
         ctx = dict(getattr(signal, "indicators_ctx", {}) or {})
         direction = signal.direction
         if direction not in ("LONG", "SHORT") or not future_candles or entry_price <= 0:
             return None
-        atr = float(ctx.get("entry_atr") or 0.0)
         signal_entry = float(ctx.get("entry_price") or 0.0)
         stop = float(ctx.get("risk_sl") or 0.0)
-        target1 = float(ctx.get("risk_tp1") or 0.0)
-        target2 = float(ctx.get("risk_tp2") or 0.0)
-        if not all(math.isfinite(v) and v > 0 for v in (atr, signal_entry, stop, target1, target2)):
+        target = float(ctx.get("risk_tp") or ctx.get("risk_tp2") or 0.0)
+        if not all(math.isfinite(v) and v > 0 for v in (signal_entry, stop, target)):
             return None
 
-        # Preserve the signal's risk distances but anchor all levels to the actual
-        # next-open fill, preventing a gap from silently changing planned R.
-        shift = entry_price - signal_entry
+        # Re-anchor planned levels to the next-candle-open backtest fill.
+        shift = float(entry_price) - signal_entry
         stop += shift
-        target1 += shift
-        target2 += shift
-        if direction == "LONG" and not (stop < entry_price < target1 < target2):
+        target += shift
+        if direction == "LONG" and not stop < entry_price < target:
             return None
-        if direction == "SHORT" and not (target2 < target1 < entry_price < stop):
+        if direction == "SHORT" and not target < entry_price < stop:
             return None
 
         slip = self.config.slippage_bps / 10000.0
         entry_fill = entry_price * (1 + slip if direction == "LONG" else 1 - slip)
-        remaining = 1.0
-        realized_gross = 0.0
-        exit_notional_weight = 0.0
         fees_fraction = self.config.fee_rate
-        partial_done = False
-        active_stop = stop
         max_favorable = 0.0
         max_adverse = 0.0
-        exit_price = entry_price
-        exit_time = entry_time
-        exit_reason = "backtest_end"
-        exited = False
-
-        for j, bar in enumerate(future_candles):
+        exit_price = float(future_candles[-1].close)
+        exit_time = int(future_candles[-1].timestamp)
+        exit_reason = "max_holding"
+        for bar in future_candles:
             if direction == "LONG":
-                favorable = (bar.high - entry_price) / entry_price
-                adverse = (entry_price - bar.low) / entry_price
-                stop_hit = bar.low <= active_stop
-                target1_hit = not partial_done and bar.high >= target1
-                target2_hit = partial_done and bar.high >= target2
+                max_favorable = max(max_favorable, (float(bar.high) - entry_price) / entry_price)
+                max_adverse = max(max_adverse, (entry_price - float(bar.low)) / entry_price)
+                stop_hit, target_hit = float(bar.low) <= stop, float(bar.high) >= target
             else:
-                favorable = (entry_price - bar.low) / entry_price
-                adverse = (bar.high - entry_price) / entry_price
-                stop_hit = bar.high >= active_stop
-                target1_hit = not partial_done and bar.low <= target1
-                target2_hit = partial_done and bar.low <= target2
+                max_favorable = max(max_favorable, (entry_price - float(bar.low)) / entry_price)
+                max_adverse = max(max_adverse, (float(bar.high) - entry_price) / entry_price)
+                stop_hit, target_hit = float(bar.high) >= stop, float(bar.low) <= target
 
-            max_favorable = max(max_favorable, favorable)
-            max_adverse = max(max_adverse, adverse)
-
-            # Conservative intrabar ordering: stop before any target.
+            # OHLC candles cannot reveal intrabar path: choose the adverse outcome.
             if stop_hit:
-                raw_exit = min(bar.open, active_stop) if direction == "LONG" else max(bar.open, active_stop)
-                exit_fraction = remaining
-                fill = raw_exit * (1 - slip if direction == "LONG" else 1 + slip)
-                leg_pnl = ((fill - entry_fill) / entry_fill if direction == "LONG"
-                           else (entry_fill - fill) / entry_fill)
-                realized_gross += exit_fraction * leg_pnl
-                exit_notional_weight += exit_fraction * (fill / entry_fill)
-                fees_fraction += self.config.fee_rate * exit_fraction * (fill / entry_fill)
-                remaining = 0.0
-                exit_price, exit_time = fill, bar.timestamp
-                exit_reason = "sl_stop_first" if target1_hit or target2_hit else ("sl_after_tp1" if partial_done else "sl")
-                exited = True
+                raw_exit = min(float(bar.open), stop) if direction == "LONG" else max(float(bar.open), stop)
+                exit_price = raw_exit * (1 - slip if direction == "LONG" else 1 + slip)
+                exit_time, exit_reason = int(bar.timestamp), "sl"
+                break
+            if target_hit:
+                exit_price = target * (1 - slip if direction == "LONG" else 1 + slip)
+                exit_time, exit_reason = int(bar.timestamp), "tp_2r"
                 break
 
-            if target1_hit:
-                fraction = min(0.40, remaining)
-                fill = target1 * (1 - slip if direction == "LONG" else 1 + slip)
-                leg_pnl = ((fill - entry_fill) / entry_fill if direction == "LONG"
-                           else (entry_fill - fill) / entry_fill)
-                realized_gross += fraction * leg_pnl
-                exit_notional_weight += fraction * (fill / entry_fill)
-                fees_fraction += self.config.fee_rate * fraction * (fill / entry_fill)
-                remaining -= fraction
-                partial_done = True
-                # Alert policy moves the remaining stop to breakeven after TP1.
-                active_stop = entry_price
-                exit_price, exit_time, exit_reason = fill, bar.timestamp, "partial_tp1"
-                # Do not assume the intrabar path reached TP2 after TP1.
-                continue
-
-            if target2_hit:
-                fill = target2 * (1 - slip if direction == "LONG" else 1 + slip)
-                leg_pnl = ((fill - entry_fill) / entry_fill if direction == "LONG"
-                           else (entry_fill - fill) / entry_fill)
-                realized_gross += remaining * leg_pnl
-                exit_notional_weight += remaining * (fill / entry_fill)
-                fees_fraction += self.config.fee_rate * remaining * (fill / entry_fill)
-                remaining = 0.0
-                exit_price, exit_time, exit_reason = fill, bar.timestamp, "tp2"
-                exited = True
-                break
-
-            if j + 1 >= self.config.time_stop_candles and not partial_done:
-                progress = (bar.close - entry_price if direction == "LONG"
-                            else entry_price - bar.close)
-                if progress < 0.5 * abs(entry_price - stop):
-                    fill = bar.close * (1 - slip if direction == "LONG" else 1 + slip)
-                    leg_pnl = ((fill - entry_fill) / entry_fill if direction == "LONG"
-                               else (entry_fill - fill) / entry_fill)
-                    realized_gross += remaining * leg_pnl
-                    exit_notional_weight += remaining * (fill / entry_fill)
-                    fees_fraction += self.config.fee_rate * remaining * (fill / entry_fill)
-                    remaining = 0.0
-                    exit_price, exit_time, exit_reason = fill, bar.timestamp, "time_stop"
-                    exited = True
-                    break
-
-        if remaining > 0:
-            bar = future_candles[-1]
-            fill = bar.close * (1 - slip if direction == "LONG" else 1 + slip)
-            leg_pnl = ((fill - entry_fill) / entry_fill if direction == "LONG"
-                       else (entry_fill - fill) / entry_fill)
-            realized_gross += remaining * leg_pnl
-            exit_notional_weight += remaining * (fill / entry_fill)
-            fees_fraction += self.config.fee_rate * remaining * (fill / entry_fill)
-            exit_price, exit_time = fill, bar.timestamp
-            exit_reason = "backtest_end" if not partial_done else "backtest_end_after_tp1"
-
-        # Adverse slippage is already reflected in entry_fill and every exit fill.
-        net_pnl = realized_gross - fees_fraction
+        gross = ((exit_price - entry_fill) / entry_fill if direction == "LONG"
+                 else (entry_fill - exit_price) / entry_fill)
+        fees_fraction += self.config.fee_rate * (exit_price / entry_fill)
+        net_pnl = gross - fees_fraction
         return Trade(
             symbol=signal.symbol,
             engine_name=signal.engine_name,
@@ -370,11 +293,11 @@ class BacktestEngine:
             exit_time=int(exit_time),
             exit_price=float(exit_price),
             exit_reason=exit_reason,
-            pnl_pct=float(realized_gross),
+            pnl_pct=float(gross),
             pnl_after_fees=float(net_pnl),
             max_favorable_pct=float(max_favorable),
             max_adverse_pct=float(max_adverse),
-            duration_candles=max(1, sum(1 for bar in future_candles if bar.timestamp <= exit_time)),
+            duration_candles=max(1, sum(1 for bar in future_candles if int(bar.timestamp) <= exit_time)),
             fees_paid=float(fees_fraction),
             indicators_at_entry={
                 key: value for key, value in ctx.items()

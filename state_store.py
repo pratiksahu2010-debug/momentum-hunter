@@ -664,7 +664,11 @@ class StateStore:
             return []
 
     def update_risk_tracker_batch(self, history_by_symbol: Dict[str, List[Any]]) -> int:
-        """Resolve structural SL/TP events from forward 5m candles, conservatively."""
+        """Resolve one-target SL/2R outcomes from forward completed 5m candles.
+
+        New plans use risk_tp and terminate at -1R (SL) or +2R (TP).
+        Older persisted TP1/TP2 plans remain readable during their migration window.
+        """
         if not self.neon_url or not history_by_symbol:
             return 0
         try:
@@ -693,72 +697,58 @@ class StateStore:
                             try:
                                 entry = float(snapshot["entry_price"])
                                 stop = float(snapshot["risk_sl"])
-                                tp1 = float(snapshot["risk_tp1"])
-                                tp2 = float(snapshot["risk_tp2"])
                                 risk_distance = float(snapshot["risk_distance"])
                                 entry_time = int(snapshot.get("entry_candle_time", 0))
                                 processed_through = int(snapshot.get("risk_processed_through", entry_time))
                                 state = str(snapshot.get("risk_state", "open"))
                                 realized_r = float(snapshot.get("risk_realized_r", 0.0))
+                                legacy = "risk_tp" not in snapshot
+                                target = float(snapshot.get("risk_tp") or snapshot.get("risk_tp2") or snapshot.get("risk_tp1"))
                             except (KeyError, TypeError, ValueError, OverflowError):
                                 logger.warning("Risk tracker skipped malformed signal id=%s", signal_id)
                                 continue
-                            if entry <= 0 or risk_distance <= 0 or state not in ("open", "tp1_partial"):
+                            if entry <= 0 or risk_distance <= 0 or target <= 0 or direction not in ("LONG", "SHORT"):
+                                continue
+                            if state not in (("open", "tp1_partial") if legacy else ("open",)):
                                 continue
 
                             events = list(snapshot.get("risk_events") or [])
-                            patch = {}
                             for bar in bars:
                                 bar_time = int(bar.timestamp)
                                 if bar_time <= processed_through or bar_time <= entry_time:
                                     continue
                                 high, low = float(bar.high), float(bar.low)
-                                event = None
+                                active_stop = entry if legacy and state == "tp1_partial" else stop
                                 if direction == "LONG":
-                                    if state == "open":
-                                        # Conservative tie-break: initial SL wins if SL and TP
-                                        # are both touched inside the same 5m candle.
-                                        if low <= stop:
-                                            event, state, realized_r = "sl_hit", "sl_hit", -1.0
-                                        elif high >= tp1:
-                                            if low <= entry:
-                                                event, state, realized_r = "tp1_then_breakeven_ambiguous", "breakeven_hit", 0.5
-                                            elif high >= tp2:
-                                                event, state, realized_r = "tp1_and_tp2_hit", "tp2_hit", 1.5
-                                            else:
-                                                event, state, realized_r = "tp1_hit_50pct", "tp1_partial", 0.5
-                                    else:  # TP1 booked; remaining 50% stop is at breakeven.
-                                        if low <= entry:
-                                            event, state, realized_r = "breakeven_hit_after_tp1", "breakeven_hit", 0.5
-                                        elif high >= tp2:
-                                            event, state, realized_r = "tp2_hit_remaining_50pct", "tp2_hit", 1.5
+                                    stop_hit, target_hit = low <= active_stop, high >= target
                                 else:
-                                    if state == "open":
-                                        if high >= stop:
-                                            event, state, realized_r = "sl_hit", "sl_hit", -1.0
-                                        elif low <= tp1:
-                                            if high >= entry:
-                                                event, state, realized_r = "tp1_then_breakeven_ambiguous", "breakeven_hit", 0.5
-                                            elif low <= tp2:
-                                                event, state, realized_r = "tp1_and_tp2_hit", "tp2_hit", 1.5
-                                            else:
-                                                event, state, realized_r = "tp1_hit_50pct", "tp1_partial", 0.5
-                                    else:
-                                        if high >= entry:
-                                            event, state, realized_r = "breakeven_hit_after_tp1", "breakeven_hit", 0.5
-                                        elif low <= tp2:
-                                            event, state, realized_r = "tp2_hit_remaining_50pct", "tp2_hit", 1.5
+                                    stop_hit, target_hit = high >= active_stop, low <= target
 
+                                # OHLC candles cannot reveal path order; choose stop first.
+                                if stop_hit:
+                                    if legacy and state == "tp1_partial":
+                                        event, state, realized_r = "legacy_breakeven_after_tp1", "breakeven_hit", 0.5
+                                    else:
+                                        event, state, realized_r = "sl_hit", "sl_hit", -1.0
+                                elif target_hit:
+                                    if legacy and state == "tp1_partial":
+                                        event, state, realized_r = "legacy_tp2_after_tp1", "tp2_hit", 1.5
+                                    else:
+                                        event, state = "tp_hit", "tp_hit"
+                                        realized_r = float(snapshot.get("risk_reward_ratio", 2.0))
+                                else:
+                                    event = None
                                 processed_through = bar_time
                                 if event:
                                     events.append({"event": event, "candle_time": bar_time})
-                                    if state in ("sl_hit", "breakeven_hit", "tp2_hit"):
-                                        break
+                                    break
 
-                            if processed_through != int(snapshot.get("risk_processed_through", entry_time)) or events:
+                            original_processed = int(snapshot.get("risk_processed_through", entry_time))
+                            if processed_through != original_processed or events:
+                                terminal = state in ("sl_hit", "tp_hit", "breakeven_hit", "tp2_hit")
                                 patch = {
                                     "risk_state": state,
-                                    "risk_terminal": state in ("sl_hit", "breakeven_hit", "tp2_hit"),
+                                    "risk_terminal": terminal,
                                     "risk_processed_through": processed_through,
                                     "risk_realized_r": round(realized_r, 4),
                                     "risk_events": events,
@@ -821,10 +811,7 @@ class StateStore:
                         """SELECT
                              COUNT(*) AS plans,
                              COUNT(*) FILTER (WHERE indicators->>'risk_state'='sl_hit') AS sl_hits,
-                             COUNT(*) FILTER (WHERE indicators->>'risk_state' IN
-                               ('tp1_partial','breakeven_hit','tp2_hit')) AS tp1_hits,
-                             COUNT(*) FILTER (WHERE indicators->>'risk_state'='tp2_hit') AS tp2_hits,
-                             COUNT(*) FILTER (WHERE indicators->>'risk_state'='breakeven_hit') AS breakeven_exits,
+                             COUNT(*) FILTER (WHERE indicators->>'risk_state' IN ('tp_hit','tp2_hit')) AS tp_hits,
                              COUNT(*) FILTER (WHERE COALESCE((indicators->>'risk_terminal')::boolean,FALSE)) AS finalized,
                              COUNT(*) FILTER (WHERE NOT COALESCE((indicators->>'risk_terminal')::boolean,FALSE)) AS active,
                              AVG((indicators->>'risk_realized_r')::numeric) FILTER
@@ -869,13 +856,11 @@ class StateStore:
                 "risk_tracking": {
                     "plans_today": int(risk_row[0] or 0),
                     "sl_hits": int(risk_row[1] or 0),
-                    "tp1_hits": int(risk_row[2] or 0),
-                    "tp2_hits": int(risk_row[3] or 0),
-                    "breakeven_exits_after_tp1": int(risk_row[4] or 0),
-                    "finalized": int(risk_row[5] or 0),
-                    "active": int(risk_row[6] or 0),
-                    "average_realized_r": round(float(risk_row[7] or 0), 4),
-                    "note": "Simulated candle-based outcomes; same-candle SL/TP ambiguity is resolved conservatively.",
+                    "tp_hits": int(risk_row[2] or 0),
+                    "finalized": int(risk_row[3] or 0),
+                    "active": int(risk_row[4] or 0),
+                    "average_realized_r": round(float(risk_row[5] or 0), 4),
+                    "note": "Simulated single-target candle outcomes; same-candle SL/TP ambiguity is resolved conservatively.",
                 },
                 "objective_outcomes": {
                     "completed_3c": int(outcome_row[0] or 0),
