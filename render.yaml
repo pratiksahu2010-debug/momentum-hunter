@@ -9,7 +9,7 @@ services:
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
-        value: "3.11"
+        value: "3.11.11"
       - key: PRIMARY_TIMEFRAME
         value: "5m"
       - key: SQLITE_PATH
