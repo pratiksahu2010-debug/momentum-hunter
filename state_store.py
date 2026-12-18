@@ -214,7 +214,8 @@ class StateStore:
         payload = {"symbol": signal.symbol, "engine_name": signal.engine_name,
             "direction": signal.direction, "candle_time": int(signal.candle_time),
             "score": float(signal.score), "threshold": float(signal.threshold),
-            "details": str(signal.details), "timeframe": timeframe, "event_key": event_key}
+            "details": str(signal.details), "timeframe": timeframe, "event_key": event_key,
+            "indicators_ctx": getattr(signal, "indicators_ctx", {}) or {}}
         encoded = json.dumps(payload, default=str)
         if self.neon_url:
             try:
@@ -457,6 +458,7 @@ class StateStore:
                 "score": signal.score,
                 "threshold": signal.threshold,
                 "details": signal.details,
+                "indicators_ctx": getattr(signal, "indicators_ctx", {}) or {},
                 "original_time": int(time.time()),
                 "late": True,
                 "event_key": event_key,
@@ -653,8 +655,7 @@ class StateStore:
                 with conn.cursor() as cursor:
                     cursor.execute(
                         """SELECT DISTINCT symbol FROM signals
-                           WHERE created_at >= now() - interval '7 days'
-                             AND indicators ? 'risk_sl'
+                           WHERE indicators ? 'risk_sl'
                              AND COALESCE((indicators->>'risk_terminal')::boolean, FALSE)=FALSE
                            ORDER BY symbol"""
                     )
@@ -683,8 +684,7 @@ class StateStore:
                         cursor.execute(
                             """SELECT id, symbol, direction, indicators
                                FROM signals
-                               WHERE created_at >= now() - interval '7 days'
-                                 AND indicators ? 'risk_sl'
+                               WHERE indicators ? 'risk_sl'
                                  AND COALESCE((indicators->>'risk_terminal')::boolean, FALSE)=FALSE
                                ORDER BY created_at ASC"""
                         )
