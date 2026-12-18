@@ -25,7 +25,6 @@ logger = logging.getLogger("bot_a.backtest")
 class BacktestConfig:
     fee_rate: float = 0.0004
     slippage_bps: float = 2.0
-    time_stop_candles: int = 8
     min_warmup_candles: int = 100
     max_holding_candles: int = 288
     engine_names: Optional[List[str]] = None
@@ -213,7 +212,6 @@ class BacktestEngine:
             trade = self._simulate_trade(
                 signal, entry_candle.open, entry_candle.timestamp,
                 candles[i + 1:min(len(candles), i + 1 + self.config.max_holding_candles)],
-                history,
             )
             if trade is not None:
                 trades.append(trade)
@@ -232,7 +230,7 @@ class BacktestEngine:
             return True
 
     def _simulate_trade(self, signal: Any, entry_price: float, entry_time: int,
-                        future_candles: List[Candle], prior_candles: List[Candle]) -> Optional[Trade]:
+                        future_candles: List[Candle]) -> Optional[Trade]:
         """Simulate one full-position SL or 2R TP; ambiguous candles resolve stop-first."""
         ctx = dict(getattr(signal, "indicators_ctx", {}) or {})
         direction = signal.direction
