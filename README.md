@@ -45,6 +45,12 @@ Historical replay: `python run_backtest.py --days 30 --all-configured`
 
 See `.env.example`. Each deployment must have its own `NEON_DB_URL`, `SQLITE_PATH`, Telegram credentials, `FEEDBACK_BASE_URL`, `STATS_SECRET_KEY`, and `REPORT_SECRET_KEY`. `PRIMARY_TIMEFRAME` must remain `5m`; `EVAL_INTERVAL` defaults to 300 seconds.
 
+## Render deployment (Gunicorn)
+
+Render runs one Gunicorn worker process so the scanner starts exactly once; four request threads serve health, feedback and diagnostics without blocking the scanner. The public HTTP surface is only for Render health checks and optional feedback/status endpoints; all trading signals are delivered through Telegram. Do not increase Gunicorn `--workers` above 1, because each worker would start a duplicate scanner.
+
+Start command: `gunicorn --workers 1 --threads 4 --bind 0.0.0.0:$PORT --timeout 120 --access-logfile - --error-logfile - wsgi:app`
+
 ## Render endpoints
 
 - `GET /ping` and `HEAD /ping`: empty HTTP 204, suitable for uptime checks.

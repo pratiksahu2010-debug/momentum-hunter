@@ -17,6 +17,9 @@ import os
 import signal
 import logging
 import argparse
+import atexit
+import hmac
+import threading
 from pathlib import Path
 
 # Add the project root to the path so we can import sibling modules
@@ -50,6 +53,10 @@ state_store = None
 telegram = None
 config = None
 _WORKER_HEALTH = {"state": "starting", "last_cycle_at": None, "last_error": None}
+_CYCLE_LOCK = threading.Lock()
+_WORKER_START_LOCK = threading.Lock()
+_WORKER_STOP = threading.Event()
+_WORKER_THREAD = None
 
 # Cached hybrid universe: 60 stable core markets + 40 rotating active markets.
 _UNIVERSE_CACHE = {"refreshed_at": 0, "core": [], "dynamic": [], "catalog_count": 0}
@@ -98,7 +105,7 @@ def initialize():
     logger.info("All components initialized successfully")
 
 
-def run_cycle():
+def _run_cycle_once():
     """Fetch completed candles and evaluate the configured symbol universe."""
     global data_feed, indicators, engines, orchestrator, state_store, telegram, config
     _WORKER_HEALTH.update({"state": "scanning", "last_error": None})
@@ -494,6 +501,18 @@ def run_cycle():
             logger.debug("Data feed cleanup skipped", exc_info=True)
 
 
+def run_cycle():
+    """Run at most one scan at a time across HTTP and background triggers."""
+    if not _CYCLE_LOCK.acquire(blocking=False):
+        logger.warning("Scan request skipped: an evaluation cycle is already running")
+        return False
+    try:
+        _run_cycle_once()
+        return True
+    finally:
+        _CYCLE_LOCK.release()
+
+
 def main():
     """Main entry point."""
     global config
@@ -542,25 +561,24 @@ def install_signal_handlers():
     signal.signal(signal.SIGINT, handle_sigterm)
 
 
-def run_web_mode():
-    """Run in web mode with /ping endpoint for Render deployment."""
-    import flask
+def create_app():
+    """Create the small WSGI health/feedback app served by Gunicorn."""
+    from flask import Flask, jsonify, request
 
-    app = flask.Flask(__name__)
+    app = Flask(__name__)
 
     @app.route("/", methods=["GET", "HEAD"])
     def index():
-        return {"status": "ok", "service": "Delta Momentum Hunter"}, 200
+        return jsonify({"status": "ok", "service": "Delta Momentum Hunter"}), 200
 
     @app.route("/ping", methods=["GET", "HEAD"])
     def ping():
-        """Minimal process-alive endpoint for external pingers (empty HTTP 204)."""
+        """Minimal process-liveness endpoint used by Render health checks."""
         return "", 204
 
     @app.route("/status", methods=["GET"])
     def status():
-        """Worker readiness and last-cycle diagnostics; separate from /ping."""
-        from flask import jsonify
+        """Worker readiness and last-cycle diagnostics."""
         import time
         last_cycle = _WORKER_HEALTH.get("last_cycle_at")
         age = int(time.time() - last_cycle) if last_cycle else None
@@ -575,20 +593,23 @@ def run_web_mode():
             "worker": _WORKER_HEALTH.get("state"),
             "last_cycle_age_seconds": age,
             "last_error": _WORKER_HEALTH.get("last_error"),
-            "engine_names": [type(engine).__name__.replace("Engine", "") for engine in engines.engines] if engines else [],
+            "engine_names": [
+                type(engine).__name__.replace("Engine", "")
+                for engine in engines.engines
+            ] if engines else [],
             "timeframe": config.PRIMARY_TIMEFRAME if config else "5m",
         }), 200 if healthy else 503
 
     @app.route("/run", methods=["POST"])
     def run_manual():
-        """Trigger one evaluation cycle manually."""
-        run_cycle()
-        return {"status": "cycle complete"}, 200
+        """Trigger one scan without allowing overlapping evaluations."""
+        if not run_cycle():
+            return jsonify({"status": "busy", "message": "A scan is already running"}), 409
+        return jsonify({"status": "cycle complete"}), 200
 
     @app.route("/fb", methods=["GET"])
     def feedback():
         """Validate and persist a signed Telegram feedback vote."""
-        from flask import request
         import time
         sid = request.args.get("sid", "")
         vote = request.args.get("v", "")
@@ -614,7 +635,6 @@ def run_web_mode():
     @app.route("/stats", methods=["GET"])
     def stats():
         """Protected daily training/outcome report."""
-        from flask import request, jsonify
         key = request.args.get("key", "")
         expected = os.environ.get("STATS_SECRET_KEY", "")
         if not expected or not hmac.compare_digest(key, expected):
@@ -623,30 +643,64 @@ def run_web_mode():
             return jsonify({"status": "starting"}), 503
         return jsonify(state_store.get_stats()), 200
 
-    # Bind the HTTP port immediately; initialize the trading worker in the background.
-    import threading
+    return app
+
+
+def _background_worker_loop():
+    """Initialize and run the Telegram scanner independently of HTTP requests."""
     import time
-    import hmac
+    while not _WORKER_STOP.is_set():
+        try:
+            if config is None or state_store is None or engines is None:
+                _WORKER_HEALTH.update({"state": "initializing", "last_error": None})
+                initialize()
+                logger.info("Gunicorn-managed Telegram signal worker initialized")
+            run_cycle()
+            interval = config.EVAL_INTERVAL if config else 30
+            _WORKER_STOP.wait(interval)
+        except Exception as exc:
+            _WORKER_HEALTH.update({"state": "error", "last_error": str(exc)})
+            logger.exception("Signal worker failed; retrying in 30 seconds")
+            _WORKER_STOP.wait(30)
 
-    def worker():
-        while True:
-            try:
-                if config is None or state_store is None or engines is None:
-                    _WORKER_HEALTH.update({"state": "initializing", "last_error": None})
-                    initialize()
-                    logger.info("Independent background signal worker initialized")
-                run_cycle()
-                time.sleep(config.EVAL_INTERVAL)
-            except Exception as exc:
-                _WORKER_HEALTH.update({"state": "error", "last_error": str(exc)})
-                logger.exception("Background worker failed; retrying initialization/cycle")
-                time.sleep(30)
 
-    threading.Thread(target=worker, name="signal-worker", daemon=True).start()
+def shutdown_background_worker():
+    """Best-effort graceful shutdown for Gunicorn worker recycling."""
+    _WORKER_STOP.set()
+    worker = _WORKER_THREAD
+    if worker and worker.is_alive() and worker is not threading.current_thread():
+        worker.join(timeout=20)
+    if state_store:
+        try:
+            state_store.save_state()
+            logger.info("State saved during Gunicorn shutdown")
+        except Exception:
+            logger.exception("Could not save state during Gunicorn shutdown")
+
+
+def start_background_worker():
+    """Start exactly one scanner thread inside the single Gunicorn worker."""
+    global _WORKER_THREAD
+    with _WORKER_START_LOCK:
+        if _WORKER_THREAD and _WORKER_THREAD.is_alive():
+            return _WORKER_THREAD
+        _WORKER_STOP.clear()
+        _WORKER_THREAD = threading.Thread(
+            target=_background_worker_loop,
+            name="signal-worker",
+            daemon=True,
+        )
+        _WORKER_THREAD.start()
+        atexit.register(shutdown_background_worker)
+        logger.info("Background Telegram scanner thread started")
+        return _WORKER_THREAD
+
+
+def run_web_mode():
+    """Compatibility entry point for local Flask mode; Render uses Gunicorn."""
+    start_background_worker()
+    app = create_app()
     port = int(os.environ.get("PORT", 8080))
-    logger.info("Starting web mode on 0.0.0.0:%s", port)
-    app.run(host="0.0.0.0", port=port, threaded=True)
+    logger.info("Starting development WSGI server on 0.0.0.0:%s", port)
+    app.run(host="0.0.0.0", port=port, threaded=True, use_reloader=False)
 
-
-if __name__ == "__main__":
-    main()
