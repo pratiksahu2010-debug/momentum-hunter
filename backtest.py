@@ -230,7 +230,7 @@ class BacktestEngine:
             return True
 
     def _simulate_trade(self, signal: Any, entry_price: float, entry_time: int,
-                        future_candles: List[Candle]) -> Optional[Trade]:
+                        future_candles: List[Candle], prior_candles: Optional[List[Candle]] = None) -> Optional[Trade]:
         """Simulate one full-position SL or 2R TP; ambiguous candles resolve stop-first."""
         ctx = dict(getattr(signal, "indicators_ctx", {}) or {})
         direction = signal.direction
