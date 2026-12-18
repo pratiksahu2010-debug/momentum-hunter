@@ -2,8 +2,34 @@
 import os
 from dataclasses import dataclass
 
+
 def _bool(name, default="false"):
     return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+def validate_security_config(config):
+    """Fail closed when feedback signing is not protected by a strong secret."""
+    secret = str(getattr(config, "TELEGRAM_HMAC_SECRET", "") or "").strip()
+    placeholders = {
+        "change-this-secret",
+        "your-secret",
+        "secret",
+        "changeme",
+        "replace-me",
+    }
+    if len(secret.encode("utf-8")) < 32 or secret.lower() in placeholders:
+        raise ValueError(
+            "TELEGRAM_HMAC_SECRET must be set to a unique random value of at least 32 bytes"
+        )
+
+    run_secret = str(getattr(config, "RUN_SECRET_KEY", "") or "").strip()
+    if run_secret and (
+        len(run_secret.encode("utf-8")) < 32 or run_secret.lower() in placeholders
+    ):
+        raise ValueError(
+            "RUN_SECRET_KEY must be at least 32 bytes when configured"
+        )
+
 
 @dataclass(frozen=True)
 class Config:
@@ -42,13 +68,15 @@ class Config:
     SQLITE_PATH: str = os.getenv("SQLITE_PATH", "/tmp/delta_momentum_hunter_state.sqlite")
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
-    TELEGRAM_HMAC_SECRET: str = os.getenv("TELEGRAM_HMAC_SECRET", "change-this-secret")
+    TELEGRAM_HMAC_SECRET: str = os.getenv("TELEGRAM_HMAC_SECRET", "")
+    RUN_SECRET_KEY: str = os.getenv("RUN_SECRET_KEY", "")
     EVAL_INTERVAL: int = max(5, int(os.getenv("EVAL_INTERVAL", "300")))
     APP_VERSION: str = os.getenv("APP_VERSION", "1.0.1")
 
     def __post_init__(self):
         if self.PRIMARY_TIMEFRAME != "5m":
             raise ValueError("This bot supports completed 5-minute candles only; set PRIMARY_TIMEFRAME=5m")
+
 
 config = Config()
 DEFAULT_ALERT_THRESHOLD = config.DEFAULT_ALERT_THRESHOLD
@@ -58,8 +86,10 @@ SQLITE_PATH = config.SQLITE_PATH
 TELEGRAM_BOT_TOKEN = config.TELEGRAM_BOT_TOKEN
 TELEGRAM_CHAT_ID = config.TELEGRAM_CHAT_ID
 TELEGRAM_HMAC_SECRET = config.TELEGRAM_HMAC_SECRET
+RUN_SECRET_KEY = config.RUN_SECRET_KEY
 EVAL_INTERVAL = config.EVAL_INTERVAL
 APP_VERSION = config.APP_VERSION
+
 
 def get_config():
     return config

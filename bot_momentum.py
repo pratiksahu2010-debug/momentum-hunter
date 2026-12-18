@@ -31,7 +31,7 @@ from engines import EngineSuite
 from orchestrator import Orchestrator
 from state_store import StateStore
 from telegram_alerts import TelegramAlerts
-from config import get_config
+from config import get_config, validate_security_config
 
 # Configure logging
 logging.basicConfig(
@@ -77,6 +77,8 @@ def initialize():
     global data_feed, indicators, engines, orchestrator, state_store, telegram, config
 
     config = get_config()
+    # Refuse to start if signed feedback could be forged with a known/default key.
+    validate_security_config(config)
 
     # Initialize data feed (Delta India REST + WebSocket)
     data_feed = DataFeed(config)
@@ -609,7 +611,15 @@ def create_app():
 
     @app.route("/run", methods=["POST"])
     def run_manual():
-        """Trigger one scan without allowing overlapping evaluations."""
+        """Trigger a scan only for callers with the separate run bearer secret."""
+        expected = os.environ.get("RUN_SECRET_KEY", "").strip()
+        if not expected:
+            # Manual triggering is disabled unless an operator explicitly enables it.
+            return jsonify({"status": "disabled"}), 404
+        supplied = request.headers.get("Authorization", "")
+        expected_header = f"Bearer {expected}"
+        if not hmac.compare_digest(supplied, expected_header):
+            return jsonify({"status": "unauthorized"}), 401
         if not run_cycle():
             return jsonify({"status": "busy", "message": "A scan is already running"}), 409
         return jsonify({"status": "cycle complete"}), 200
