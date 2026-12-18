@@ -259,6 +259,7 @@ class StateStore:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO notification_events(event_key,status,payload_json,updated_at) VALUES(?,?,?,?)",
                     (event_key, "reserved", encoded, int(time.time())))
+                conn.commit()
                 return event_key if cur.rowcount == 1 else None
         except Exception:
             logger.exception("Local notification reservation failed")
