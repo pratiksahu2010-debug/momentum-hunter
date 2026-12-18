@@ -682,14 +682,14 @@ class StateStore:
                 with conn:
                     with conn.cursor() as cursor:
                         cursor.execute(
-                            """SELECT id, symbol, direction, indicators
+                            """SELECT id, symbol, direction, candle_time, indicators
                                FROM signals
                                WHERE indicators ? 'risk_sl'
                                  AND COALESCE((indicators->>'risk_terminal')::boolean, FALSE)=FALSE
                                ORDER BY created_at ASC"""
                         )
                         rows = cursor.fetchall()
-                        for signal_id, symbol, direction, raw_indicators in rows:
+                        for signal_id, symbol, direction, signal_candle_time, raw_indicators in rows:
                             bars = ordered_histories.get(symbol)
                             if not bars:
                                 continue
@@ -698,7 +698,7 @@ class StateStore:
                                 entry = float(snapshot["entry_price"])
                                 stop = float(snapshot["risk_sl"])
                                 risk_distance = float(snapshot["risk_distance"])
-                                entry_time = int(snapshot.get("entry_candle_time", 0))
+                                entry_time = int(snapshot.get("entry_candle_time") or signal_candle_time)
                                 processed_through = int(snapshot.get("risk_processed_through", entry_time))
                                 state = str(snapshot.get("risk_state", "open"))
                                 realized_r = float(snapshot.get("risk_realized_r", 0.0))
