@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: delta-momentum-hunter
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot_momentum.py --web
+    healthCheckPath: /ping
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11"
+      - key: PRIMARY_TIMEFRAME
+        value: "5m"
+      - key: SQLITE_PATH
+        value: "/tmp/delta_momentum_hunter_state.sqlite"
+      - key: EVAL_INTERVAL
+        value: "300"
+      - key: NEON_DB_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: TELEGRAM_HMAC_SECRET
+        sync: false
+      - key: FEEDBACK_BASE_URL
+        sync: false
+      - key: STATS_SECRET_KEY
+        sync: false
+      - key: REPORT_SECRET_KEY
+        sync: false

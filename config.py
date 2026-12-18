@@ -1,0 +1,65 @@
+"""Independent runtime configuration for Delta Momentum Hunter."""
+import os
+from dataclasses import dataclass
+
+def _bool(name, default="false"):
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+@dataclass(frozen=True)
+class Config:
+    DELTA_BASE_URL: str = os.getenv("DELTA_BASE_URL", "https://api.india.delta.exchange/v2").rstrip("/")
+    DELTA_WS_URL: str = os.getenv("DELTA_WS_URL", "wss://api.india.delta.exchange/ws")
+    DEFAULT_SYMBOLS: tuple = tuple(s.strip() for s in os.getenv("DELTA_SYMBOLS", "BTCUSD,ETHUSD,SOLUSD,ADAUSD,XRPUSD,AVAXUSD,DOTUSD,DOGEUSD,MATICUSD,LTCUSD,LINKUSD,UNIUSD,AAVEUSD,ATOMUSD,XLMUSD,EOSUSD,XMRUSD,XTZUSD,NEARUSD,FILUSD,TRXUSD,BCHUSD,BSVUSD,ETCUSD,ZECUSD,MIOTAUSD,ONTUSD,TFUELUSD,ALGOUSD,VETUSD,RUSLUSD,RUSDDUSD,QQQBUSD,SPYBUSD,GLDBUSD,XAUTUSD,SILVERUSD,SLVONUSD").split(",") if s.strip())
+    MAX_SYMBOLS: int = max(1, min(100, int(os.getenv("DELTA_MAX_SYMBOLS", "100"))))
+    PRIMARY_TIMEFRAME: str = os.getenv("PRIMARY_TIMEFRAME", "5m")
+    DEFAULT_ALERT_THRESHOLD: int = int(os.getenv("DEFAULT_ALERT_THRESHOLD", "7"))
+    A1_ATR_MULTIPLIER: float = float(os.getenv("A1_ATR_MULTIPLIER", "2.0"))
+    A1_ROC_WINDOW: int = int(os.getenv("A1_ROC_WINDOW", "5"))
+    A1_VOL_EXPANSION: float = float(os.getenv("A1_VOL_EXPANSION", "1.5"))
+    A2_REL_VOL: float = float(os.getenv("A2_REL_VOL", "1.8"))
+    A2_MIN_BODY_PCT: float = float(os.getenv("A2_MIN_BODY_PCT", "0.5"))
+    A3_USE_PDH: bool = _bool("A3_USE_PDH", "true")
+    A3_USE_PDL: bool = _bool("A3_USE_PDL", "true")
+    A3_USE_PWH: bool = _bool("A3_USE_PWH", "true")
+    A3_USE_PWL: bool = _bool("A3_USE_PWL", "true")
+    A3_BREAKOUT_QUALITY: str = os.getenv("A3_BREAKOUT_QUALITY", "clean")
+    A4_VWAP_LOOKBACK: int = int(os.getenv("A4_VWAP_LOOKBACK", "20"))
+    A4_RECLAM_THRESHOLD: float = float(os.getenv("A4_RECLAM_THRESHOLD", "0.001"))
+    A5_SQUEEZE_WINDOW: int = int(os.getenv("A5_SQUEEZE_WINDOW", "20"))
+    A5_VOL_BREAKOUT_MULT: float = float(os.getenv("A5_VOL_BREAKOUT_MULT", "2.0"))
+    A6_ORB_HOURS: int = int(os.getenv("A6_ORB_HOURS", "2"))
+    A6_RETEST_ENABLED: bool = _bool("A6_RETEST_ENABLED", "false")
+    A6_ONE_SHOT: bool = _bool("A6_ONE_SHOT", "true")
+    A7_USE_EMA9: bool = _bool("A7_USE_EMA9", "true")
+    A7_USE_EMA21: bool = _bool("A7_USE_EMA21", "false")
+    A7_MIN_EXPANSION_PCT: float = float(os.getenv("A7_MIN_EXPANSION_PCT", "0.5"))
+    A8_COMPARE_LAST: int = int(os.getenv("A8_COMPARE_LAST", "20"))
+    A8_FRESH_EXPANSION: bool = _bool("A8_FRESH_EXPANSION", "true")
+    SCORE_MAX: int = 10
+    SCORE_DEFAULT: float = float(os.getenv("SCORE_DEFAULT", "5"))
+    MAX_VOTES_PER_ENGINE: int = int(os.getenv("MAX_VOTES_PER_ENGINE", "3"))
+    NEON_DB_URL: str = os.getenv("NEON_DB_URL", "")
+    SQLITE_PATH: str = os.getenv("SQLITE_PATH", "/tmp/delta_momentum_hunter_state.sqlite")
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
+    TELEGRAM_HMAC_SECRET: str = os.getenv("TELEGRAM_HMAC_SECRET", "change-this-secret")
+    EVAL_INTERVAL: int = max(5, int(os.getenv("EVAL_INTERVAL", "300")))
+    APP_VERSION: str = os.getenv("APP_VERSION", "1.0.1")
+
+    def __post_init__(self):
+        if self.PRIMARY_TIMEFRAME != "5m":
+            raise ValueError("This bot supports completed 5-minute candles only; set PRIMARY_TIMEFRAME=5m")
+
+config = Config()
+DEFAULT_ALERT_THRESHOLD = config.DEFAULT_ALERT_THRESHOLD
+PRIMARY_TIMEFRAME = config.PRIMARY_TIMEFRAME
+NEON_DB_URL = config.NEON_DB_URL
+SQLITE_PATH = config.SQLITE_PATH
+TELEGRAM_BOT_TOKEN = config.TELEGRAM_BOT_TOKEN
+TELEGRAM_CHAT_ID = config.TELEGRAM_CHAT_ID
+TELEGRAM_HMAC_SECRET = config.TELEGRAM_HMAC_SECRET
+EVAL_INTERVAL = config.EVAL_INTERVAL
+APP_VERSION = config.APP_VERSION
+
+def get_config():
+    return config
