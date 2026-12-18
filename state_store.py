@@ -811,7 +811,7 @@ class StateStore:
                         """SELECT
                              COUNT(*) AS plans,
                              COUNT(*) FILTER (WHERE indicators->>'risk_state'='sl_hit') AS sl_hits,
-                             COUNT(*) FILTER (WHERE indicators->>'risk_state'='tp_hit') AS tp_hits,
+                             COUNT(*) FILTER (WHERE indicators->>'risk_state' IN ('tp_hit','tp2_hit')) AS tp_hits,
                              COUNT(*) FILTER (WHERE COALESCE((indicators->>'risk_terminal')::boolean,FALSE)) AS finalized,
                              COUNT(*) FILTER (WHERE NOT COALESCE((indicators->>'risk_terminal')::boolean,FALSE)) AS active,
                              AVG((indicators->>'risk_realized_r')::numeric) FILTER
