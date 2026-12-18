@@ -191,6 +191,7 @@ class Orchestrator:
                 "risk_distance": risk_distance, "risk_atr_multiple": risk_distance / atr,
                 "risk_swing_reference": swing, "risk_buffer": buffer,
                 "risk_lookback_candles": len(prior),
+                "entry_candle_time": int(ctx["candle"].timestamp),
                 "risk_state": "open", "risk_processed_through": int(ctx["candle"].timestamp),
                 "risk_realized_r": 0.0, "risk_events": [],
             }
