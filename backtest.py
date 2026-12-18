@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import logging
 import math
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -26,7 +27,7 @@ class BacktestConfig:
     fee_rate: float = 0.0004
     slippage_bps: float = 2.0
     min_warmup_candles: int = 100
-    max_holding_candles: int = 288
+    max_holding_candles: int = max(1, int(os.getenv("MAX_HOLDING_CANDLES", "288")))
     engine_names: Optional[List[str]] = None
 
 
