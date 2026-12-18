@@ -8,7 +8,7 @@ Usage:
     python bot_a.py
 
     Or deploy as Render free web service with:
-    - GET /ping — returns HTTP 204, empty body
+    - GET /ping — returns HTTP 200, empty body
     - POST /run — trigger one cycle of evaluation (for cron-style triggering)
 """
 
@@ -583,7 +583,7 @@ def create_app():
     @app.route("/ping", methods=["GET", "HEAD"])
     def ping():
         """Minimal process-liveness endpoint used by Render health checks."""
-        return "", 204
+        return "", 200
 
     @app.route("/status", methods=["GET"])
     def status():
