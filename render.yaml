@@ -16,6 +16,8 @@ services:
         value: "/tmp/delta_momentum_hunter_state.sqlite"
       - key: EVAL_INTERVAL
         value: "300"
+      - key: DELTA_MAX_SYMBOLS
+        value: "60"
       - key: NEON_DB_URL
         sync: false
       - key: TELEGRAM_BOT_TOKEN
