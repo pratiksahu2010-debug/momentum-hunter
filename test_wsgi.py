@@ -2,6 +2,12 @@
 from bot_momentum import create_app
 
 
+def test_health_returns_ok_200():
+    response = create_app().test_client().get("/health")
+    assert response.status_code == 200
+    assert response.get_json()["status"] == "ok"
+
+
 def test_ping_returns_empty_200():
     response = create_app().test_client().get("/ping")
     assert response.status_code == 200
