@@ -22,7 +22,7 @@ Independent, signal-only Delta Exchange India bot.
 
 ## Symbol universe and strategy preservation
 
-The existing dynamic Delta perpetual-futures discovery, 100-symbol active target, candidate filtering, warm-up, indicators and engine source are retained. The original 38 configured fallback symbols remain unchanged; if product discovery is unavailable, the code falls back to that configured list. Both bots use the same discovery and selection logic independently.
+The symbol universe contains 60 retained liquid core perpetual markets plus 20 rotating candidates selected every five minutes from all live Delta perpetuals. Dynamic candidates are ranked by 24-hour price momentum (65%) and liquidity/turnover percentile (35%), then pass through the existing completed-candle freshness, validity and warm-up checks. The original 38 configured fallback symbols remain unchanged; if product discovery is unavailable, the bot retains its last known universe, or uses the configured fallback on first boot. The active scan target is 80 symbols.
 
 Engine implementation files are copied byte-for-byte from the supplied original project. The split changes engine selection and aggregation-family isolation, not the engine indicator thresholds or signal conditions.
 

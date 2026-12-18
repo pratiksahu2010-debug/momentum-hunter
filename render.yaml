@@ -17,7 +17,9 @@ services:
       - key: EVAL_INTERVAL
         value: "300"
       - key: DELTA_MAX_SYMBOLS
-        value: "60"
+        value: "80"
+      - key: DELTA_DYNAMIC_SYMBOLS
+        value: "20"
       - key: NEON_DB_URL
         sync: false
       - key: TELEGRAM_BOT_TOKEN
