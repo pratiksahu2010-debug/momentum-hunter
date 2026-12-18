@@ -514,11 +514,13 @@ def run_cycle():
 
 
 def main():
-    """Main entry point."""
-    global config
+    """Main entry point.
 
+    Default execution starts Gunicorn so the existing Render command
+    `python bot_momentum.py` remains deployable while using a real WSGI server.
+    """
     parser = argparse.ArgumentParser(
-        description="Delta Momentum Hunter — signal-only"
+        description="Delta Momentum Hunter — Telegram signal bot"
     )
     parser.add_argument(
         "--once",
@@ -528,7 +530,7 @@ def main():
     parser.add_argument(
         "--web",
         action="store_true",
-        help="Run in web mode with /ping endpoint (for Render deployment)",
+        help="Run the Flask development server locally (Render uses Gunicorn)",
     )
     args = parser.parse_args()
 
@@ -537,23 +539,28 @@ def main():
         run_web_mode()
         return
 
-    install_signal_handlers()
-    initialize()
     if args.once:
+        install_signal_handlers()
+        initialize()
         run_cycle()
         return
 
-    logger.info("Starting continuous mode; interval=%s seconds", config.EVAL_INTERVAL)
-    import time
-    while True:
-        try:
-            run_cycle()
-            time.sleep(config.EVAL_INTERVAL)
-        except KeyboardInterrupt:
-            handle_sigterm(signal.SIGINT, None)
-        except Exception:
-            logger.exception("Unexpected error in main loop")
-
+    # Keep the legacy Render start command working, but execute the production
+    # WSGI server. Gunicorn owns process signals; do not override its handlers.
+    from gunicorn.app.wsgiapp import run as gunicorn_run
+    sys.argv = [
+        "gunicorn",
+        "--workers", "1",
+        "--threads", "4",
+        "--bind", f"0.0.0.0:{os.environ.get('PORT', '8080')}",
+        "--timeout", "120",
+        "--graceful-timeout", "30",
+        "--access-logfile", "-",
+        "--error-logfile", "-",
+        "wsgi:app",
+    ]
+    logger.info("Launching Gunicorn WSGI server; Telegram scanner starts in its worker")
+    gunicorn_run()
 
 def install_signal_handlers():
     """Register process signal handlers from the main interpreter thread."""
