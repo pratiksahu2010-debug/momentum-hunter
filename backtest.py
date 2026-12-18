@@ -280,6 +280,10 @@ class BacktestEngine:
                 exit_time, exit_reason = int(bar.timestamp), "tp_2r"
                 break
 
+        # Time-based liquidation is an executed exit too: apply adverse exit slippage.
+        if exit_reason == "max_holding":
+            exit_price = exit_price * (1 - slip if direction == "LONG" else 1 + slip)
+
         gross = ((exit_price - entry_fill) / entry_fill if direction == "LONG"
                  else (entry_fill - exit_price) / entry_fill)
         fees_fraction += self.config.fee_rate * (exit_price / entry_fill)
