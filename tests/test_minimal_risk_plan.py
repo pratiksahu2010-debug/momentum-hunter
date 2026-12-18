@@ -24,6 +24,7 @@ def test_long_risk_plan_has_one_2r_target():
     assert risk["risk_sl"] == 99.0
     assert risk["risk_tp"] == 102.0
     assert risk["risk_reward_ratio"] == 2.0
+    assert risk["entry_candle_time"] == 3000
     assert "risk_tp1" not in risk and "risk_tp2" not in risk
 
 

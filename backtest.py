@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import logging
 import math
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -26,7 +27,7 @@ class BacktestConfig:
     fee_rate: float = 0.0004
     slippage_bps: float = 2.0
     min_warmup_candles: int = 100
-    max_holding_candles: int = 288
+    max_holding_candles: int = max(1, int(os.getenv("MAX_HOLDING_CANDLES", "288")))
     engine_names: Optional[List[str]] = None
 
 
@@ -279,6 +280,10 @@ class BacktestEngine:
                 exit_price = target * (1 - slip if direction == "LONG" else 1 + slip)
                 exit_time, exit_reason = int(bar.timestamp), "tp_2r"
                 break
+
+        # Time-based liquidation is an executed exit too: apply adverse exit slippage.
+        if exit_reason == "max_holding":
+            exit_price = exit_price * (1 - slip if direction == "LONG" else 1 + slip)
 
         gross = ((exit_price - entry_fill) / entry_fill if direction == "LONG"
                  else (entry_fill - exit_price) / entry_fill)

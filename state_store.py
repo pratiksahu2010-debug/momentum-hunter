@@ -214,7 +214,8 @@ class StateStore:
         payload = {"symbol": signal.symbol, "engine_name": signal.engine_name,
             "direction": signal.direction, "candle_time": int(signal.candle_time),
             "score": float(signal.score), "threshold": float(signal.threshold),
-            "details": str(signal.details), "timeframe": timeframe, "event_key": event_key}
+            "details": str(signal.details), "timeframe": timeframe, "event_key": event_key,
+            "indicators_ctx": getattr(signal, "indicators_ctx", {}) or {}}
         encoded = json.dumps(payload, default=str)
         if self.neon_url:
             try:
@@ -258,6 +259,7 @@ class StateStore:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO notification_events(event_key,status,payload_json,updated_at) VALUES(?,?,?,?)",
                     (event_key, "reserved", encoded, int(time.time())))
+                conn.commit()
                 return event_key if cur.rowcount == 1 else None
         except Exception:
             logger.exception("Local notification reservation failed")
@@ -457,6 +459,7 @@ class StateStore:
                 "score": signal.score,
                 "threshold": signal.threshold,
                 "details": signal.details,
+                "indicators_ctx": getattr(signal, "indicators_ctx", {}) or {},
                 "original_time": int(time.time()),
                 "late": True,
                 "event_key": event_key,
@@ -465,7 +468,7 @@ class StateStore:
             cursor = conn.cursor()
             cursor.execute(
                 "INSERT INTO unsent_queue (signal_json, created_at) VALUES (?, ?)",
-                (json.dumps(signal_data), int(time.time()))
+                (json.dumps(signal_data, default=str), int(time.time()))
             )
             conn.commit()
             conn.close()
@@ -653,8 +656,7 @@ class StateStore:
                 with conn.cursor() as cursor:
                     cursor.execute(
                         """SELECT DISTINCT symbol FROM signals
-                           WHERE created_at >= now() - interval '7 days'
-                             AND indicators ? 'risk_sl'
+                           WHERE indicators ? 'risk_sl'
                              AND COALESCE((indicators->>'risk_terminal')::boolean, FALSE)=FALSE
                            ORDER BY symbol"""
                     )
@@ -681,15 +683,14 @@ class StateStore:
                 with conn:
                     with conn.cursor() as cursor:
                         cursor.execute(
-                            """SELECT id, symbol, direction, indicators
+                            """SELECT id, symbol, direction, candle_time, indicators
                                FROM signals
-                               WHERE created_at >= now() - interval '7 days'
-                                 AND indicators ? 'risk_sl'
+                               WHERE indicators ? 'risk_sl'
                                  AND COALESCE((indicators->>'risk_terminal')::boolean, FALSE)=FALSE
                                ORDER BY created_at ASC"""
                         )
                         rows = cursor.fetchall()
-                        for signal_id, symbol, direction, raw_indicators in rows:
+                        for signal_id, symbol, direction, signal_candle_time, raw_indicators in rows:
                             bars = ordered_histories.get(symbol)
                             if not bars:
                                 continue
@@ -698,7 +699,7 @@ class StateStore:
                                 entry = float(snapshot["entry_price"])
                                 stop = float(snapshot["risk_sl"])
                                 risk_distance = float(snapshot["risk_distance"])
-                                entry_time = int(snapshot.get("entry_candle_time", 0))
+                                entry_time = int(snapshot.get("entry_candle_time") or signal_candle_time)
                                 processed_through = int(snapshot.get("risk_processed_through", entry_time))
                                 state = str(snapshot.get("risk_state", "open"))
                                 realized_r = float(snapshot.get("risk_realized_r", 0.0))
@@ -738,14 +739,33 @@ class StateStore:
                                         realized_r = float(snapshot.get("risk_reward_ratio", 2.0))
                                 else:
                                     event = None
+
+                                # Match the backtest's finite holding horizon. Once the
+                                # configured number of completed 5m candles has elapsed,
+                                # close at that candle's close instead of tracking forever.
+                                max_holding = max(1, int(getattr(self.config, "MAX_HOLDING_CANDLES", 288)))
+                                if event is None and bar_time - entry_time >= max_holding * 300:
+                                    close_price = float(bar.close)
+                                    signed_move = (
+                                        close_price - entry if direction == "LONG"
+                                        else entry - close_price
+                                    )
+                                    realized_r = signed_move / risk_distance
+                                    state = "max_holding"
+                                    event = "max_holding"
+                                    snapshot["risk_exit_price"] = close_price
+
                                 processed_through = bar_time
                                 if event:
-                                    events.append({"event": event, "candle_time": bar_time})
+                                    event_record = {"event": event, "candle_time": bar_time}
+                                    if event == "max_holding":
+                                        event_record["exit_price"] = float(bar.close)
+                                    events.append(event_record)
                                     break
 
                             original_processed = int(snapshot.get("risk_processed_through", entry_time))
                             if processed_through != original_processed or events:
-                                terminal = state in ("sl_hit", "tp_hit", "breakeven_hit", "tp2_hit")
+                                terminal = state in ("sl_hit", "tp_hit", "breakeven_hit", "tp2_hit", "max_holding")
                                 patch = {
                                     "risk_state": state,
                                     "risk_terminal": terminal,

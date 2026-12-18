@@ -46,12 +46,24 @@ class TelegramAlerts:
         expected = self._sign(payload)
         return hmac.compare_digest(expected, signature)
 
-    def _build_feedback_links(self, signal: Any) -> Dict[str, str]:
-        """Build HMAC-signed feedback links for the 4 options.
+    def _feedback_url(self) -> str:
+        """Return the validated absolute feedback endpoint URL."""
+        from urllib.parse import urlsplit
+        configured = (
+            os.environ.get("FEEDBACK_BASE_URL")
+            or getattr(self.config, "FEEDBACK_BASE_URL", "")
+            or "https://momentum-hunter-4rtr.onrender.com/fb"
+        ).strip()
+        parsed = urlsplit(configured)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
+            raise ValueError("FEEDBACK_BASE_URL must be an absolute HTTPS URL without query or fragment")
+        if not parsed.path.rstrip("/").endswith("/fb"):
+            raise ValueError("FEEDBACK_BASE_URL path must end with /fb")
+        return configured.rstrip("/")
 
-        Opens: /fb?sid=...&v=...&sig=...
-        """
-        base_url = (os.environ.get("FEEDBACK_BASE_URL") or "https://delta-momentum-hunter.onrender.com/fb").rstrip("/")
+    def _build_feedback_links(self, signal: Any) -> Dict[str, str]:
+        """Build HMAC-signed feedback links for the 4 options."""
+        base_url = self._feedback_url()
 
         # Signal ID for tracking: use dedup key as base
         signal_id = f"{signal.symbol}:{signal.engine_name}:{signal.direction}:{signal.candle_time}"
@@ -176,7 +188,7 @@ class TelegramAlerts:
         tv_link = f"https://www.tradingview.com/chart/?symbol={tv_symbol}"
 
         fb_links = {}
-        base_url = os.environ.get("FEEDBACK_BASE_URL", "https://your-app.onrender.com/fb")
+        base_url = self._feedback_url()
         for option in ["good_entry", "too_early", "too_late", "bad_signal"]:
             payload = {
                 "sid": signal_id,
@@ -187,10 +199,19 @@ class TelegramAlerts:
             query = urllib.parse.urlencode({**payload, "sig": sig})
             fb_links[option] = f"{base_url}?{query}"
 
+        risk = dict(signal_data.get("indicators_ctx") or signal_data.get("indicators") or {})
+        entry = float(risk.get("entry_price") or 0.0)
+        stop = float(risk.get("risk_sl") or 0.0)
+        target = float(risk.get("risk_tp") or risk.get("risk_tp2") or 0.0)
+        rr = float(risk.get("risk_reward_ratio") or 2.0)
         text = (
             f"{direction_emoji} <b>Signal: {signal_data.get('symbol', '')} {direction}</b>\n"
             f"Engine: <b>{signal_data.get('engine_name', '')}</b>\n"
             f"Score: <b>{score:.1f}/10</b> (threshold: {signal_data.get('threshold', 7)})\n"
+            f"Entry: <code>{entry:.8g}</code>\n"
+            f"Stop-loss: <code>{stop:.8g}</code>\n"
+            f"Take-profit ({rr:g}R): <code>{target:.8g}</code>\n"
+            f"Risk/Reward: <b>1:{rr:g}</b>\n"
         )
         if is_late:
             text += f"⚠️ <b>Delayed delivery (originally {datetime.fromtimestamp(signal_data.get('candle_time', 0), tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')})</b>\n"
@@ -277,26 +298,53 @@ def create_feedback_handler(state_store: Any, telegram: TelegramAlerts):
     </html>
     """
 
-    @app.route("/fb")
+    CONFIRM_PAGE = """
+    <!DOCTYPE html><html><head><title>Confirm feedback</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>body{font-family:system-ui,sans-serif;max-width:420px;margin:48px auto;padding:20px;text-align:center}
+    button{padding:12px 22px;font-size:16px;border:0;border-radius:8px;background:#1769aa;color:white}</style>
+    </head><body><h3>Confirm signal feedback</h3>
+    <p>Record <b>{{feedback}}</b> for signal <code>{{signal_id}}</code>?</p>
+    <form method="post" action="/fb">
+      <input type="hidden" name="sid" value="{{sid}}">
+      <input type="hidden" name="v" value="{{vote}}">
+      <input type="hidden" name="ts" value="{{ts}}">
+      <input type="hidden" name="sig" value="{{sig}}">
+      <button type="submit">Confirm feedback</button>
+    </form></body></html>
+    """
+
+    @app.route("/fb", methods=["GET", "POST"])
     def feedback():
-        """Handle feedback callback from Telegram inline buttons.
-
-        Query params: sid=signal_id&v=vote&ts=timestamp&sig=signature
-        """
-        sid = request.args.get("sid", "")
-        vote = request.args.get("v", "")
-        ts = request.args.get("ts", "")
-        sig = request.args.get("sig", "")
-
-        # Verify signature
-        payload = {"sid": sid, "v": vote, "ts": ts}
+        """GET displays a confirmation page; only an explicit POST stores feedback."""
+        values = request.args if request.method == "GET" else request.form
+        sid = values.get("sid", "")
+        vote = values.get("v", "")
+        raw_ts = values.get("ts", "")
+        sig = values.get("sig", "")
+        allowed = {"good_entry", "too_early", "too_late", "bad_signal"}
+        try:
+            timestamp = int(raw_ts)
+        except (TypeError, ValueError):
+            return render_template_string(ERROR_PAGE), 400
+        if not sid or vote not in allowed or abs(int(time.time()) - timestamp) > 7 * 24 * 3600:
+            return render_template_string(ERROR_PAGE), 400
+        payload = {"sid": sid, "v": vote, "ts": timestamp}
         if not telegram._verify_signature(payload, sig):
             return render_template_string(ERROR_PAGE), 400
 
-        # Valid feedback — save it (replace any existing)
+        if request.method == "GET":
+            response = app.make_response(render_template_string(
+                CONFIRM_PAGE, feedback=vote.replace("_", " "), signal_id=sid,
+                sid=sid, vote=vote, ts=timestamp, sig=sig
+            ))
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+            return response
+
         try:
             state_store.save_feedback(sid, vote)
-            return render_template_string(SAVED_PAGE, feedback=vote, signal_id=sid)
+            return render_template_string(SAVED_PAGE, feedback=vote, signal_id=sid), 200
         except Exception as e:
             logger.error("Feedback save error: %s", e)
             return render_template_string(ERROR_PAGE), 500
