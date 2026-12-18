@@ -1,6 +1,7 @@
 """Independent runtime configuration for Delta Momentum Hunter."""
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 def _bool(name, default="false"):
@@ -70,12 +71,21 @@ class Config:
     TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
     TELEGRAM_HMAC_SECRET: str = os.getenv("TELEGRAM_HMAC_SECRET", "")
     RUN_SECRET_KEY: str = os.getenv("RUN_SECRET_KEY", "")
+    FEEDBACK_BASE_URL: str = os.getenv(
+        "FEEDBACK_BASE_URL", "https://momentum-hunter-4rtr.onrender.com/fb"
+    ).strip().rstrip("/")
+    MAX_HOLDING_CANDLES: int = max(1, int(os.getenv("MAX_HOLDING_CANDLES", "288")))
     EVAL_INTERVAL: int = max(5, int(os.getenv("EVAL_INTERVAL", "300")))
     APP_VERSION: str = os.getenv("APP_VERSION", "1.0.1")
 
     def __post_init__(self):
         if self.PRIMARY_TIMEFRAME != "5m":
             raise ValueError("This bot supports completed 5-minute candles only; set PRIMARY_TIMEFRAME=5m")
+        parsed_feedback_url = urlsplit(self.FEEDBACK_BASE_URL)
+        if (parsed_feedback_url.scheme != "https" or not parsed_feedback_url.netloc
+                or parsed_feedback_url.query or parsed_feedback_url.fragment
+                or not parsed_feedback_url.path.rstrip("/").endswith("/fb")):
+            raise ValueError("FEEDBACK_BASE_URL must be an absolute HTTPS /fb URL without query or fragment")
 
 
 config = Config()
