@@ -580,9 +580,14 @@ def create_app():
     def index():
         return jsonify({"status": "ok", "service": "Delta Momentum Hunter"}), 200
 
+    @app.route("/health", methods=["GET", "HEAD"])
+    def health():
+        """Lightweight process-liveness endpoint used by Render health checks."""
+        return jsonify({"status": "ok", "service": "Delta Momentum Hunter"}), 200
+
     @app.route("/ping", methods=["GET", "HEAD"])
     def ping():
-        """Minimal process-liveness endpoint used by Render health checks."""
+        """Keepalive endpoint retained for external cron monitoring."""
         return "", 200
 
     @app.route("/status", methods=["GET"])
