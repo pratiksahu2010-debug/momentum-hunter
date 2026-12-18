@@ -138,22 +138,49 @@ class Orchestrator:
             return result
 
     @staticmethod
-    def _risk_levels(ctx: Dict[str, Any], direction: str) -> Dict[str, Any]:
-        """Build one structural SL and one 2R target from completed 5m candles."""
-        history = list(ctx.get("history") or [])
-        # Exclude the signal candle; use only the prior 5-10 completed candles.
-        prior = [bar for bar in history if int(bar.timestamp) < int(ctx["candle"].timestamp)][-10:]
-        if len(prior) < 5:
-            return {"valid": False, "reason": "insufficient_prior_candles_for_structural_stop"}
+    def _risk_levels(ctx: Dict[str, Any], direction: str, config: Any = None) -> Dict[str, Any]:
+        """Build one structural stop and one fixed 2R target from completed 5m candles.
+
+        The swing is the stop authority. ATR only supplies the configurable
+        structural buffer and optional (disabled-by-default) sanity cap; it
+        never widens a close stop or rejects a wide stop unless the user opts in.
+        """
+        if direction not in ("LONG", "SHORT"):
+            return {"valid": False, "reason": "invalid_direction"}
         try:
-            entry = float(ctx["candle"].close)
-            atr = float(ctx["indicators"].atr)
-            if not all(math.isfinite(v) and v > 0 for v in (entry, atr)):
+            lookback = int(getattr(config, "RISK_LOOKBACK_CANDLES", 10))
+            min_history = int(getattr(config, "RISK_MIN_HISTORY_CANDLES", 5))
+            buffer_atr = float(getattr(config, "RISK_STOP_BUFFER_ATR", 0.2))
+            max_stop_atr = float(getattr(config, "RISK_MAX_STOP_ATR", 0.0))
+            if not 3 <= lookback <= 100 or not 3 <= min_history <= lookback:
+                return {"valid": False, "reason": "invalid_risk_lookback_configuration"}
+            if (not math.isfinite(buffer_atr) or not 0 <= buffer_atr <= 2
+                    or not math.isfinite(max_stop_atr) or max_stop_atr < 0):
+                return {"valid": False, "reason": "invalid_risk_atr_configuration"}
+
+            candle = ctx.get("candle")
+            indicators = ctx.get("indicators")
+            if candle is None or indicators is None:
+                return {"valid": False, "reason": "risk_context_unavailable"}
+            candle_time = int(candle.timestamp)
+            history = list(ctx.get("history") or [])
+            prior = sorted(
+                (bar for bar in history if int(bar.timestamp) < candle_time),
+                key=lambda bar: int(bar.timestamp),
+            )[-lookback:]
+            if len(prior) < min_history:
+                return {"valid": False, "reason": "insufficient_prior_candles_for_structural_stop"}
+
+            entry = float(candle.close)
+            atr = float(indicators.atr)
+            if not all(math.isfinite(value) and value > 0 for value in (entry, atr)):
                 return {"valid": False, "reason": "invalid_entry_or_atr"}
-            buffer = 0.2 * atr
-            # Prefer the most recent confirmed local swing, not the widest
-            # extreme across the whole lookback. This keeps the stop structural
-            # without rejecting ordinary setups because of an old distant wick.
+            for bar in prior:
+                if not all(math.isfinite(float(value)) and float(value) > 0
+                           for value in (bar.low, bar.high)):
+                    return {"valid": False, "reason": "invalid_prior_candle_prices"}
+
+            buffer = buffer_atr * atr
             pivots = []
             for index in range(1, len(prior) - 1):
                 previous_bar, pivot_bar, next_bar = prior[index - 1:index + 2]
@@ -163,36 +190,42 @@ class Orchestrator:
                 else:
                     if float(pivot_bar.high) >= float(previous_bar.high) and float(pivot_bar.high) >= float(next_bar.high):
                         pivots.append(float(pivot_bar.high))
+
             if direction == "LONG":
                 swing = pivots[-1] if pivots else min(float(bar.low) for bar in prior[-5:])
-                structural_stop = swing - buffer
-                raw_distance = entry - structural_stop
-                if raw_distance <= 0:
+                stop = swing - buffer
+                risk_distance = entry - stop
+                if risk_distance <= 0:
                     return {"valid": False, "reason": "invalid_long_swing_structure"}
-                risk_distance = max(raw_distance, atr)
-                if risk_distance > 1.5 * atr:
-                    return {"valid": False, "reason": "structural_stop_wider_than_1.5_atr"}
-                stop = entry - risk_distance
                 target = entry + 2.0 * risk_distance
             else:
                 swing = pivots[-1] if pivots else max(float(bar.high) for bar in prior[-5:])
-                structural_stop = swing + buffer
-                raw_distance = structural_stop - entry
-                if raw_distance <= 0:
+                stop = swing + buffer
+                risk_distance = stop - entry
+                if risk_distance <= 0:
                     return {"valid": False, "reason": "invalid_short_swing_structure"}
-                risk_distance = max(raw_distance, atr)
-                if risk_distance > 1.5 * atr:
-                    return {"valid": False, "reason": "structural_stop_wider_than_1.5_atr"}
-                stop = entry + risk_distance
                 target = entry - 2.0 * risk_distance
+
+            if max_stop_atr > 0 and risk_distance > max_stop_atr * atr:
+                return {
+                    "valid": False,
+                    "reason": "structural_stop_exceeds_configured_atr_cap",
+                    "risk_atr_multiple": risk_distance / atr,
+                    "risk_max_stop_atr": max_stop_atr,
+                }
+            if not all(math.isfinite(value) and value > 0 for value in (stop, target, risk_distance)):
+                return {"valid": False, "reason": "non_positive_or_non_finite_risk_level"}
+
             return {
                 "valid": True, "entry_price": entry, "risk_sl": stop,
                 "risk_tp": target, "risk_reward_ratio": 2.0,
                 "risk_distance": risk_distance, "risk_atr_multiple": risk_distance / atr,
                 "risk_swing_reference": swing, "risk_buffer": buffer,
+                "risk_buffer_atr": buffer_atr,
                 "risk_lookback_candles": len(prior),
-                "entry_candle_time": int(ctx["candle"].timestamp),
-                "risk_state": "open", "risk_processed_through": int(ctx["candle"].timestamp),
+                "risk_max_stop_atr": max_stop_atr,
+                "entry_candle_time": candle_time,
+                "risk_state": "open", "risk_processed_through": candle_time,
                 "risk_realized_r": 0.0, "risk_events": [],
             }
         except (TypeError, ValueError, AttributeError, OverflowError):
@@ -248,7 +281,7 @@ class Orchestrator:
         family_means = [sum(values) / len(values) for values in family_scores.values()]
         combined_score = round(sum(family_means) / len(family_means), 1)
         assessment = self._entry_assessment(ctx, direction)
-        risk = self._risk_levels(ctx, direction)
+        risk = self._risk_levels(ctx, direction, self.config)
         if not risk.get("valid"):
             reason = risk.get("reason", "risk_levels_unavailable")
             agg.rejection_reasons.append(f"Risk plan rejected: {reason}")
