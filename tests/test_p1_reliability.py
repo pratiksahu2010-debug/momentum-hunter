@@ -104,3 +104,43 @@ def test_feedback_rejects_invalid_url_path(monkeypatch):
     client = TelegramAlerts(_config())
     with pytest.raises(ValueError, match="/fb"):
         client._feedback_url()
+
+
+
+def test_both_notification_queues_retain_risk_context(tmp_path):
+    import sqlite3
+    from state_store import StateStore
+
+    db_path = str(tmp_path / "retry.sqlite")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""CREATE TABLE notification_events (
+            event_key TEXT PRIMARY KEY, status TEXT NOT NULL,
+            payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+        )""")
+        conn.execute("""CREATE TABLE unsent_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, signal_json TEXT,
+            created_at INTEGER, attempts INTEGER DEFAULT 0
+        )""")
+
+    store = StateStore.__new__(StateStore)
+    store.sqlite_path = db_path
+    store.neon_url = ""
+    store._neon_notification_keys = set()
+    signal = SimpleNamespace(
+        symbol="BTCUSD", engine_name="A1", direction="LONG",
+        candle_time=1800, score=8.0, threshold=7.0, details="momentum",
+        indicators_ctx={"entry_price": 100.0, "risk_sl": 99.0, "risk_tp": 102.0,
+                        "risk_reward_ratio": 2.0},
+    )
+
+    event_key = store.claim_notification(signal)
+    store.queue_unsent(signal, event_key=event_key)
+    with sqlite3.connect(db_path) as conn:
+        durable = json.loads(conn.execute(
+            "SELECT payload_json FROM notification_events WHERE event_key=?", (event_key,)
+        ).fetchone()[0])
+        local = json.loads(conn.execute(
+            "SELECT signal_json FROM unsent_queue"
+        ).fetchone()[0])
+    assert durable["indicators_ctx"]["risk_tp"] == 102.0
+    assert local["indicators_ctx"]["risk_sl"] == 99.0
