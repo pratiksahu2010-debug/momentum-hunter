@@ -59,11 +59,11 @@ def test_backtest_single_target_and_stop_first_on_ambiguous_candle():
         },
     )
     target_bar = _bar(3300, low=99.5, high=102.5, open_=100.0, close=102.0)
-    trade = engine._simulate_trade(signal, 100.0, 3300, [target_bar], [])
+    trade = engine._simulate_trade(signal, 100.0, 3300, [target_bar])
     assert trade.exit_reason == "tp_2r"
     assert trade.pnl_after_fees > 0
 
     ambiguous_bar = _bar(3600, low=98.5, high=102.5, open_=100.0, close=101.0)
-    ambiguous = engine._simulate_trade(signal, 100.0, 3600, [ambiguous_bar], [])
+    ambiguous = engine._simulate_trade(signal, 100.0, 3600, [ambiguous_bar])
     assert ambiguous.exit_reason == "sl"
     assert ambiguous.pnl_after_fees < 0
