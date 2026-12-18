@@ -55,7 +55,8 @@ class TelegramAlerts:
             or "https://momentum-hunter-4rtr.onrender.com/fb"
         ).strip()
         parsed = urlsplit(configured)
-        if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
+        if (parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment
+                or not parsed.path.rstrip("/").endswith("/fb")):
             raise ValueError("FEEDBACK_BASE_URL must be an absolute HTTPS URL without query or fragment")
         return configured.rstrip("/")
 
