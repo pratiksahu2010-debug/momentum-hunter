@@ -16,6 +16,7 @@ import sys
 import os
 import signal
 import logging
+import math
 import argparse
 import atexit
 import hmac
