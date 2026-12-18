@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from config import Config
 from orchestrator import Orchestrator
 from backtest import BacktestConfig, BacktestEngine
@@ -22,9 +24,9 @@ def test_long_risk_plan_uses_structural_stop_without_atr_floor_and_one_2r_target
     risk = Orchestrator._risk_levels(_risk_context("LONG"), "LONG")
     assert risk["valid"] is True
     assert risk["entry_price"] == 100.0
-    assert risk["risk_sl"] == 99.3
-    assert risk["risk_tp"] == 101.4
-    assert risk["risk_distance"] == 0.7
+    assert risk["risk_sl"] == pytest.approx(99.3)
+    assert risk["risk_tp"] == pytest.approx(101.4)
+    assert risk["risk_distance"] == pytest.approx(0.7)
     assert risk["risk_reward_ratio"] == 2.0
     assert risk["entry_candle_time"] == 3000
     assert "risk_tp1" not in risk and "risk_tp2" not in risk
@@ -34,8 +36,8 @@ def test_short_risk_plan_uses_structural_stop_and_one_2r_target():
     risk = Orchestrator._risk_levels(_risk_context("SHORT"), "SHORT")
     assert risk["valid"] is True
     assert risk["entry_price"] == 100.0
-    assert risk["risk_sl"] == 100.7
-    assert risk["risk_tp"] == 98.6
+    assert risk["risk_sl"] == pytest.approx(100.7)
+    assert risk["risk_tp"] == pytest.approx(98.6)
     assert risk["risk_reward_ratio"] == 2.0
     assert "risk_tp1" not in risk and "risk_tp2" not in risk
 
@@ -45,9 +47,9 @@ def test_wide_structural_stop_is_allowed_when_optional_atr_cap_is_disabled():
     ctx["history"] = [_bar(ts, low=97.0, high=100.5) for ts in range(0, 3000, 300)]
     risk = Orchestrator._risk_levels(ctx, "LONG")
     assert risk["valid"] is True
-    assert risk["risk_sl"] == 96.8
-    assert risk["risk_distance"] == 3.2
-    assert risk["risk_tp"] == 106.4
+    assert risk["risk_sl"] == pytest.approx(96.8)
+    assert risk["risk_distance"] == pytest.approx(3.2)
+    assert risk["risk_tp"] == pytest.approx(106.4)
 
 
 def test_optional_atr_cap_rejects_only_when_explicitly_enabled():
@@ -76,8 +78,8 @@ def test_risk_lookback_and_buffer_are_configurable():
     assert risk["valid"] is True
     assert risk["risk_lookback_candles"] == 5
     assert risk["risk_buffer"] == 0.0
-    assert risk["risk_sl"] == 99.5
-    assert risk["risk_tp"] == 101.0
+    assert risk["risk_sl"] == pytest.approx(99.5)
+    assert risk["risk_tp"] == pytest.approx(101.0)
 
 
 def test_risk_configuration_rejects_invalid_ranges():
