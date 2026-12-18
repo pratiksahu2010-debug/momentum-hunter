@@ -81,12 +81,21 @@ class TelegramAlerts:
         # Feedback links
         fb_links = self._build_feedback_links(signal)
 
+        risk = dict(getattr(signal, "indicators_ctx", {}) or {})
+        entry = float(risk.get("entry_price") or 0.0)
+        stop = float(risk.get("risk_sl") or 0.0)
+        target = float(risk.get("risk_tp") or risk.get("risk_tp2") or 0.0)
+        rr = float(risk.get("risk_reward_ratio") or 2.0)
         text = (
-            f"{direction_emoji} <b>Signal: {signal.symbol} {signal.direction}</b>\n"
-            f"Engine: <b>{signal.engine_name}</b>\n"
-            f"Score: <b>{signal.score:.1f}/10</b> (threshold: {signal.threshold})\n"
-            f"Time: <code>{datetime.fromtimestamp(signal.candle_time, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}</code> UTC\n\n"
-            f"📊 <a href=\"{tv_link}\">Open TradingView Chart</a>"
+            f"{direction_emoji} <b>Signal: {signal.symbol} {signal.direction}</b>\\n"
+            f"Engine: <b>{signal.engine_name}</b>\\n"
+            f"Score: <b>{signal.score:.1f}/10</b> (threshold: {signal.threshold})\\n"
+            f"Time: <code>{datetime.fromtimestamp(signal.candle_time, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}</code> UTC\\n"
+            f"Entry: <code>{entry:.8g}</code>\\n"
+            f"Stop-loss: <code>{stop:.8g}</code>\\n"
+            f"Take-profit ({rr:g}R): <code>{target:.8g}</code>\\n"
+            f"Risk/Reward: <b>1:{rr:g}</b>\\n\\n"
+            f"📊 <a href=\\"{tv_link}\\">Open TradingView Chart</a>"
         )
 
         # Inline keyboard with 4 feedback buttons + chart link
