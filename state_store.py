@@ -467,7 +467,7 @@ class StateStore:
             cursor = conn.cursor()
             cursor.execute(
                 "INSERT INTO unsent_queue (signal_json, created_at) VALUES (?, ?)",
-                (json.dumps(signal_data), int(time.time()))
+                (json.dumps(signal_data, default=str), int(time.time()))
             )
             conn.commit()
             conn.close()
@@ -738,14 +738,33 @@ class StateStore:
                                         realized_r = float(snapshot.get("risk_reward_ratio", 2.0))
                                 else:
                                     event = None
+
+                                # Match the backtest's finite holding horizon. Once the
+                                # configured number of completed 5m candles has elapsed,
+                                # close at that candle's close instead of tracking forever.
+                                max_holding = max(1, int(getattr(self.config, "MAX_HOLDING_CANDLES", 288)))
+                                if event is None and bar_time - entry_time >= max_holding * 300:
+                                    close_price = float(bar.close)
+                                    signed_move = (
+                                        close_price - entry if direction == "LONG"
+                                        else entry - close_price
+                                    )
+                                    realized_r = signed_move / risk_distance
+                                    state = "max_holding"
+                                    event = "max_holding"
+                                    snapshot["risk_exit_price"] = close_price
+
                                 processed_through = bar_time
                                 if event:
-                                    events.append({"event": event, "candle_time": bar_time})
+                                    event_record = {"event": event, "candle_time": bar_time}
+                                    if event == "max_holding":
+                                        event_record["exit_price"] = float(bar.close)
+                                    events.append(event_record)
                                     break
 
                             original_processed = int(snapshot.get("risk_processed_through", entry_time))
                             if processed_through != original_processed or events:
-                                terminal = state in ("sl_hit", "tp_hit", "breakeven_hit", "tp2_hit")
+                                terminal = state in ("sl_hit", "tp_hit", "breakeven_hit", "tp2_hit", "max_holding")
                                 patch = {
                                     "risk_state": state,
                                     "risk_terminal": terminal,
