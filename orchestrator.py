@@ -289,25 +289,39 @@ class Orchestrator:
             return agg
 
 
-        # Reject either an exceptionally stretched price (>5 ATR from VWAP),
-        # or the established combined late-entry pattern (>3 ATR plus >1.5 ATR
-        # signal body). This uses existing VWAP/ATR data only; no pullback
-        # prerequisite and no changes to the engines' indicator thresholds.
+        # Direction-specific exhaustion guard. A normal strong impulse remains
+        # eligible; reject only a jointly stretched VWAP distance + expanded body,
+        # or an exceptionally distant price. No pullback, state machine, or
+        # additional indicator prerequisite is introduced.
         vwap_distance = assessment.get("vwap_distance_atr")
         body_atr = assessment.get("candle_body_atr")
-        extreme_extension = vwap_distance is not None and vwap_distance > 5.0
-        expanded_breakout = (
-            vwap_distance is not None and body_atr is not None
-            and vwap_distance > 3.0 and body_atr > 1.5
+        direction_key = direction.lower()
+        max_vwap_atr = float(getattr(
+            self.config, f"ENTRY_MAX_VWAP_ATR_{direction}", 3.0
+        ))
+        max_body_atr = float(getattr(
+            self.config, f"ENTRY_MAX_BODY_ATR_{direction}", 1.5
+        ))
+        extreme_vwap_atr = float(getattr(self.config, "ENTRY_EXTREME_VWAP_ATR", 5.0))
+        extreme_extension = (
+            vwap_distance is not None and vwap_distance > extreme_vwap_atr
         )
-        if extreme_extension or expanded_breakout:
-            agg.rejection_reasons.append(
-                f"Late/overextended entry rejected (VWAP distance={vwap_distance} ATR, "
-                f"signal candle={body_atr} ATR, extreme_extension={extreme_extension})"
+        jointly_exhausted = (
+            vwap_distance is not None and body_atr is not None
+            and vwap_distance > max_vwap_atr and body_atr > max_body_atr
+        )
+        if extreme_extension or jointly_exhausted:
+            reason = (
+                f"entry_exhaustion_{direction_key}:"
+                f"vwap={vwap_distance},body_atr={body_atr},"
+                f"limits={max_vwap_atr}/{max_body_atr},extreme={extreme_extension}"
             )
+            agg.rejection_reasons.append(reason)
             logger.info(
-                "Late entry rejected %s %s: VWAP distance=%s ATR candle=%s ATR extreme=%s",
-                symbol, direction, vwap_distance, body_atr, extreme_extension,
+                "Entry exhaustion rejected %s %s: VWAP=%s ATR (limit %.2f), "
+                "body=%s ATR (limit %.2f), extreme=%s",
+                symbol, direction, vwap_distance, max_vwap_atr,
+                body_atr, max_body_atr, extreme_extension,
             )
             return agg
 
