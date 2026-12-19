@@ -138,6 +138,38 @@ class Orchestrator:
             return result
 
     @staticmethod
+    def _entry_exhaustion(assessment: Dict[str, Any], direction: str,
+                          config: Any) -> Dict[str, Any]:
+        """Return an auditable, direction-aware exhaustion decision.
+
+        Missing metrics fail open for signal availability but remain visible in
+        entry_flags; the engine's existing indicator and risk checks still apply.
+        """
+        if direction not in ("LONG", "SHORT"):
+            return {"rejected": True, "reason": "invalid_direction"}
+        vwap_distance = assessment.get("vwap_distance_atr")
+        body_atr = assessment.get("candle_body_atr")
+        max_vwap = float(getattr(config, f"ENTRY_MAX_VWAP_ATR_{direction}", 3.0))
+        max_body = float(getattr(config, f"ENTRY_MAX_BODY_ATR_{direction}", 1.5))
+        extreme_vwap = float(getattr(config, "ENTRY_EXTREME_VWAP_ATR", 5.0))
+        extreme = vwap_distance is not None and vwap_distance > extreme_vwap
+        joint = (
+            vwap_distance is not None and body_atr is not None
+            and vwap_distance > max_vwap and body_atr > max_body
+        )
+        return {
+            "rejected": bool(extreme or joint),
+            "reason": (
+                f"entry_exhaustion_{direction.lower()}:vwap={vwap_distance},"
+                f"body_atr={body_atr},limits={max_vwap}/{max_body},extreme={extreme}"
+                if extreme or joint else None
+            ),
+            "vwap_limit_atr": max_vwap,
+            "body_limit_atr": max_body,
+            "extreme_vwap_limit_atr": extreme_vwap,
+        }
+
+    @staticmethod
     def _risk_levels(ctx: Dict[str, Any], direction: str, config: Any = None) -> Dict[str, Any]:
         """Build one structural stop and one fixed 2R target from completed 5m candles.
 
@@ -289,39 +321,13 @@ class Orchestrator:
             return agg
 
 
-        # Direction-specific exhaustion guard. A normal strong impulse remains
-        # eligible; reject only a jointly stretched VWAP distance + expanded body,
-        # or an exceptionally distant price. No pullback, state machine, or
-        # additional indicator prerequisite is introduced.
-        vwap_distance = assessment.get("vwap_distance_atr")
-        body_atr = assessment.get("candle_body_atr")
-        direction_key = direction.lower()
-        max_vwap_atr = float(getattr(
-            self.config, f"ENTRY_MAX_VWAP_ATR_{direction}", 3.0
-        ))
-        max_body_atr = float(getattr(
-            self.config, f"ENTRY_MAX_BODY_ATR_{direction}", 1.5
-        ))
-        extreme_vwap_atr = float(getattr(self.config, "ENTRY_EXTREME_VWAP_ATR", 5.0))
-        extreme_extension = (
-            vwap_distance is not None and vwap_distance > extreme_vwap_atr
-        )
-        jointly_exhausted = (
-            vwap_distance is not None and body_atr is not None
-            and vwap_distance > max_vwap_atr and body_atr > max_body_atr
-        )
-        if extreme_extension or jointly_exhausted:
-            reason = (
-                f"entry_exhaustion_{direction_key}:"
-                f"vwap={vwap_distance},body_atr={body_atr},"
-                f"limits={max_vwap_atr}/{max_body_atr},extreme={extreme_extension}"
-            )
-            agg.rejection_reasons.append(reason)
+        # Direction-specific exhaustion guard: reject joint stretch, not ordinary impulse.
+        exhaustion = self._entry_exhaustion(assessment, direction, self.config)
+        if exhaustion["rejected"]:
+            agg.rejection_reasons.append(exhaustion["reason"])
             logger.info(
-                "Entry exhaustion rejected %s %s: VWAP=%s ATR (limit %.2f), "
-                "body=%s ATR (limit %.2f), extreme=%s",
-                symbol, direction, vwap_distance, max_vwap_atr,
-                body_atr, max_body_atr, extreme_extension,
+                "Entry exhaustion rejected %s %s: %s",
+                symbol, direction, exhaustion["reason"],
             )
             return agg
 
