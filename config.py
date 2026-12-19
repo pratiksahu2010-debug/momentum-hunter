@@ -82,6 +82,13 @@ class Config:
     RISK_STOP_BUFFER_ATR: float = float(os.getenv("RISK_STOP_BUFFER_ATR", "0.2"))
     # Zero disables an ATR-based stop-width cap; the structural swing remains authoritative.
     RISK_MAX_STOP_ATR: float = float(os.getenv("RISK_MAX_STOP_ATR", "0"))
+    # Exhaustion guard: both VWAP stretch and candle-body expansion must be high.
+    # Direction-specific overrides allow independent LONG/SHORT calibration; defaults preserve current behavior.
+    ENTRY_MAX_VWAP_ATR_LONG: float = float(os.getenv("ENTRY_MAX_VWAP_ATR_LONG", "3.0"))
+    ENTRY_MAX_VWAP_ATR_SHORT: float = float(os.getenv("ENTRY_MAX_VWAP_ATR_SHORT", "3.0"))
+    ENTRY_MAX_BODY_ATR_LONG: float = float(os.getenv("ENTRY_MAX_BODY_ATR_LONG", "1.5"))
+    ENTRY_MAX_BODY_ATR_SHORT: float = float(os.getenv("ENTRY_MAX_BODY_ATR_SHORT", "1.5"))
+    ENTRY_EXTREME_VWAP_ATR: float = float(os.getenv("ENTRY_EXTREME_VWAP_ATR", "5.0"))
     EVAL_INTERVAL: int = max(5, int(os.getenv("EVAL_INTERVAL", "300")))
     APP_VERSION: str = os.getenv("APP_VERSION", "1.0.1")
 
@@ -94,6 +101,11 @@ class Config:
             raise ValueError("RISK_STOP_BUFFER_ATR must be finite and between 0 and 2")
         if not math.isfinite(self.RISK_MAX_STOP_ATR) or self.RISK_MAX_STOP_ATR < 0:
             raise ValueError("RISK_MAX_STOP_ATR must be finite and non-negative (0 disables the cap)")
+        entry_limits = (self.ENTRY_MAX_VWAP_ATR_LONG, self.ENTRY_MAX_VWAP_ATR_SHORT,
+                        self.ENTRY_MAX_BODY_ATR_LONG, self.ENTRY_MAX_BODY_ATR_SHORT,
+                        self.ENTRY_EXTREME_VWAP_ATR)
+        if not all(math.isfinite(value) and value > 0 for value in entry_limits):
+            raise ValueError("Entry exhaustion thresholds must be finite and greater than zero")
         if self.PRIMARY_TIMEFRAME != "5m":
             raise ValueError("This bot supports completed 5-minute candles only; set PRIMARY_TIMEFRAME=5m")
         parsed_feedback_url = urlsplit(self.FEEDBACK_BASE_URL)
